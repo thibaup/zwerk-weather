@@ -11,11 +11,14 @@ import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 
 /** Checks device location before refreshes while preserving manually selected cities. */
 final class DeviceLocationRefreshCoordinator {
     static final float LOCATION_CHANGE_THRESHOLD_METERS = 250f;
     private static final long LOCATION_TIMEOUT_MILLIS = 7000L;
+    private static final long PASSIVE_CACHED_LOCATION_MAX_AGE_MILLIS = 2L * 60L * 1000L;
+    private static final float PASSIVE_CACHED_LOCATION_MAX_ACCURACY_METERS = 500f;
 
     interface Callback {
         boolean isManualLocationProtected();
@@ -147,6 +150,10 @@ final class DeviceLocationRefreshCoordinator {
 
         try {
             fallbackLocation = bestLastKnownLocation(manager);
+            if (!explicitDeviceSelection && !forceNetwork && isFreshPassiveLocation(fallbackLocation)) {
+                finishWithLocation(fallbackLocation);
+                return;
+            }
             String provider = preferredProvider(manager);
             if (provider == null) {
                 if (fallbackLocation != null) finishWithLocation(fallbackLocation);
@@ -269,6 +276,16 @@ final class DeviceLocationRefreshCoordinator {
         if (candidate == null) return current;
         if (current == null) return candidate;
         return candidate.getTime() > current.getTime() ? candidate : current;
+    }
+
+    private static boolean isFreshPassiveLocation(Location location) {
+        if (location == null) return false;
+        long ageMs = location.getElapsedRealtimeNanos() > 0L
+                ? (SystemClock.elapsedRealtimeNanos() - location.getElapsedRealtimeNanos()) / 1_000_000L
+                : System.currentTimeMillis() - location.getTime();
+        if (ageMs < 0L || ageMs > PASSIVE_CACHED_LOCATION_MAX_AGE_MILLIS) return false;
+        return !location.hasAccuracy()
+                || location.getAccuracy() <= PASSIVE_CACHED_LOCATION_MAX_ACCURACY_METERS;
     }
 
     private void onLocationTimeout() {

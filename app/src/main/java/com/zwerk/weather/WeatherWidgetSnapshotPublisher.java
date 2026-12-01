@@ -159,23 +159,29 @@ final class WeatherWidgetSnapshotPublisher {
             String locationScope = PrecipitationWidgetData.locationScope(
                     latitude, longitude, current.has("_openMeteo")
                             ? OpenMeteoConfig.cacheScope(context) : OpenMeteoConfig.GOOGLE);
-            boolean validExisting = prefs.getBoolean(WeatherWidgetProvider.KEY_HAS_SNAPSHOT, false)
-                    && new WeatherWidgetTimeline(prefs, System.currentTimeMillis()).retained;
-            // After expiry or a clock rollback, an invalidated watermark must not
-            // reject a newly fetched response and leave recovery permanently blank.
-            if (validExisting && locationScope.equals(prefs.getString(PrecipitationWidgetProvider.KEY_LOCATION_SCOPE, ""))
-                    && fetchedAt < prefs.getLong(WeatherWidgetProvider.KEY_UPDATED_EPOCH_MS, 0L)) return true;
-            // A rerender of the same cached response can temporarily lack optional pages.
-            // Preserve its intervals; never renew older data using a new fetch timestamp.
-            if (validExisting && locationScope.equals(prefs.getString(PrecipitationWidgetProvider.KEY_LOCATION_SCOPE, ""))
-                    && fetchedAt == prefs.getLong(WeatherWidgetProvider.KEY_UPDATED_EPOCH_MS, 0L)
+            boolean sameScope = locationScope.equals(prefs.getString(
+                    PrecipitationWidgetProvider.KEY_LOCATION_SCOPE, ""));
+            WeatherWidgetTimeline existing = sameScope
+                    && prefs.getBoolean(WeatherWidgetProvider.KEY_HAS_SNAPSHOT, false)
+                    ? new WeatherWidgetTimeline(prefs, System.currentTimeMillis()) : null;
+            // An expired snapshot must not reject new data after a clock rollback, and unit
+            // switches must still republish even when the forecast timestamp is unchanged.
+            boolean sameUnit = formatter.temperatureUnitSymbol().equals(
+                    prefs.getString(WeatherWidgetProvider.KEY_UNIT, ""));
+            if (existing != null && existing.retained && sameUnit
+                    && fetchedAt < existing.fetchedAt) return true;
+            long hourlyFetchedAt = compactHours.length() == 0 ? 0L : fetchedAt;
+            long dailyFetchedAt = compactDays.length() == 0 ? 0L : fetchedAt;
+            if (existing != null && existing.retained
                     && formatter.temperatureUnitSymbol().equals(prefs.getString(WeatherWidgetProvider.KEY_UNIT, ""))) {
-                try {
-                    if (compactHours.length() == 0) compactHours = new JSONArray(prefs.getString(
-                            WeatherWidgetProvider.KEY_HOURLY_JSON, "[]"));
-                    if (compactDays.length() == 0) compactDays = new JSONArray(prefs.getString(
-                            WeatherWidgetProvider.KEY_DAILY_JSON, "[]"));
-                } catch (Exception ignored) { }
+                if (compactHours.length() == 0 && existing.hours.length() > 0) {
+                    compactHours = existing.hours;
+                    hourlyFetchedAt = existing.hourlyFetchedAt;
+                }
+                if (compactDays.length() == 0 && existing.days.length() > 0) {
+                    compactDays = existing.days;
+                    dailyFetchedAt = existing.dailyFetchedAt;
+                }
             }
             SharedPreferences.Editor editor = prefs.edit()
                     .putBoolean(WeatherWidgetProvider.KEY_HAS_SNAPSHOT, true)
@@ -188,14 +194,15 @@ final class WeatherWidgetSnapshotPublisher {
                     .putString(WeatherWidgetProvider.KEY_ADVICE, advice)
                     .putString(WeatherWidgetProvider.KEY_HOURLY_JSON, compactHours.toString())
                     .putString(WeatherWidgetProvider.KEY_DAILY_JSON, compactDays.toString())
+                    .putLong(WeatherWidgetTimeline.HOURLY_FETCHED_AT, hourlyFetchedAt)
+                    .putLong(WeatherWidgetTimeline.DAILY_FETCHED_AT, dailyFetchedAt)
                     .putString(WeatherWidgetProvider.KEY_ZONE, zone.getId())
                     .putBoolean(WeatherWidgetProvider.KEY_OPEN_METEO, current.has("_openMeteo"))
                     .putBoolean(WeatherWidgetProvider.KEY_FALLBACK, current.optBoolean(SavedForecast.FALLBACK, false))
                     .putLong(WeatherWidgetProvider.KEY_OBSERVATION_EPOCH_MS, observation.toEpochMilli())
                     .putLong(WeatherWidgetProvider.KEY_UPDATED_EPOCH_MS, fetchedAt)
                     .putString(PrecipitationWidgetProvider.KEY_LOCATION_SCOPE, locationScope);
-            if (!locationScope.equals(prefs.getString(
-                    PrecipitationWidgetProvider.KEY_LOCATION_SCOPE, ""))) {
+            if (!sameScope) {
                 editor.remove(PrecipitationWidgetProvider.KEY_MINUTE_SCOPE)
                         .remove(PrecipitationWidgetProvider.KEY_MINUTE_JSON)
                         .remove(PrecipitationWidgetProvider.KEY_MINUTE_SOURCE)

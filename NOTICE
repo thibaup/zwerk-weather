@@ -2,3 +2,8 @@ Zwerk Weather
 Copyright 2026 thibaup
 
 Licensed under the Apache License, Version 2.0.
+
+Offline place names are derived from GeoNames cities500, with names and coordinates
+filtered and repackaged for this app. GeoNames data is licensed under CC BY 4.0.
+https://download.geonames.org/export/dump/
+https://creativecommons.org/licenses/by/4.0/

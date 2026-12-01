@@ -73,7 +73,7 @@ public final class WidgetConfigurationActivity extends Activity {
     private Switch detailsSwitch;
     private Switch forecastSwitch;
     private int forecastDays = CombinedForecastData.DEFAULT_WIDGET_DAYS;
-    private String precipitationStyle = CombinedForecastData.PRECIP_STYLE_COLUMNS;
+    private String precipitationStyle = CombinedForecastData.PRECIP_STYLE_LINE;
     private final List<Button> dayButtons = new ArrayList<>();
     private Button columnsStyleButton;
     private Button lineStyleButton;
@@ -167,6 +167,7 @@ public final class WidgetConfigurationActivity extends Activity {
     protected void onDestroy() {
         if (locationDialog != null) locationDialog.dismiss();
         if (colorDialog != null) colorDialog.dismiss();
+        ActivityChrome.dismissTrackedDialogs(this);
         if (preview != null) preview.removeCallbacks(renderPreview);
         super.onDestroy();
     }
@@ -336,6 +337,9 @@ public final class WidgetConfigurationActivity extends Activity {
                 });
             }
 
+            updateForecastOptionChips();
+        }
+        if (kind == Kind.FORECAST || kind == Kind.RAIN) {
             TextView styleLabel = text(label("Precipitation style"), 15, PRIMARY, true);
             panel.addView(styleLabel, fullWidth());
             LinearLayout styleRow = new LinearLayout(this);
@@ -344,21 +348,21 @@ public final class WidgetConfigurationActivity extends Activity {
             styleRowParams.topMargin = dp(6);
             styleRowParams.bottomMargin = dp(16);
             panel.addView(styleRow, styleRowParams);
-            columnsStyleButton = button(label("Columns"), CONTROL, PRIMARY);
-            columnsStyleButton.setGravity(Gravity.CENTER);
-            styleRow.addView(columnsStyleButton, new LinearLayout.LayoutParams(0, dp(46), 1f));
             lineStyleButton = button(label("Line"), CONTROL, PRIMARY);
             lineStyleButton.setGravity(Gravity.CENTER);
-            LinearLayout.LayoutParams lineLp = new LinearLayout.LayoutParams(0, dp(46), 1f);
-            lineLp.setMarginStart(dp(8));
-            styleRow.addView(lineStyleButton, lineLp);
-            columnsStyleButton.setOnClickListener(view -> {
-                precipitationStyle = CombinedForecastData.PRECIP_STYLE_COLUMNS;
+            styleRow.addView(lineStyleButton, new LinearLayout.LayoutParams(0, dp(46), 1f));
+            columnsStyleButton = button(label("Columns"), CONTROL, PRIMARY);
+            columnsStyleButton.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams colLp = new LinearLayout.LayoutParams(0, dp(46), 1f);
+            colLp.setMarginStart(dp(8));
+            styleRow.addView(columnsStyleButton, colLp);
+            lineStyleButton.setOnClickListener(view -> {
+                precipitationStyle = CombinedForecastData.PRECIP_STYLE_LINE;
                 updateForecastOptionChips();
                 updatePreview();
             });
-            lineStyleButton.setOnClickListener(view -> {
-                precipitationStyle = CombinedForecastData.PRECIP_STYLE_LINE;
+            columnsStyleButton.setOnClickListener(view -> {
+                precipitationStyle = CombinedForecastData.PRECIP_STYLE_COLUMNS;
                 updateForecastOptionChips();
                 updatePreview();
             });
@@ -669,6 +673,7 @@ public final class WidgetConfigurationActivity extends Activity {
         cancel.setOnClickListener(view -> dialog.dismiss());
 
         dialog.setContentView(panel);
+        ActivityChrome.trackDialog(this, dialog);
         Window window = dialog.getWindow();
         if (window != null) {
             window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
@@ -732,6 +737,7 @@ public final class WidgetConfigurationActivity extends Activity {
         });
 
         dialog.setContentView(scroller);
+        ActivityChrome.trackDialog(this, dialog);
         Window window = dialog.getWindow();
         if (window != null) {
             window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
@@ -839,6 +845,7 @@ public final class WidgetConfigurationActivity extends Activity {
         panel.addView(cancel, cancelParams);
         cancel.setOnClickListener(view -> dialog.dismiss());
         dialog.setContentView(panel);
+        ActivityChrome.trackDialog(this, dialog);
         Window window = dialog.getWindow();
         window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);

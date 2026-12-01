@@ -1,0 +1,7 @@
+Nearby place names are derived from the GeoNames cities500 dataset.
+Source: https://download.geonames.org/export/dump/
+Copyright GeoNames contributors, licensed under CC BY 4.0.
+https://creativecommons.org/licenses/by/4.0/
+
+Zwerk Weather filters out non-populated, historic, abandoned, destroyed, and
+subdivision entries, retains names and coordinates, and packs them for offline lookup.

@@ -304,7 +304,6 @@ final class RadarPageView extends FrameLayout {
                 radarOpacityPercent = percent;
                 map.setRadarOpacity(percent);
                 updateOpacityControls();
-                saveRadarOpacity(percent);
             }
             @Override public void onStartTrackingTouch(SeekBar bar) { }
             @Override public void onStopTrackingTouch(SeekBar bar) {
@@ -409,13 +408,19 @@ final class RadarPageView extends FrameLayout {
 
     private String statusText() {
         if (timelineLoading) {
-            return "Loading radar data…";
+            return UiTranslations.text(getContext(), "Loading radar data…");
         }
         if (timeline == null) {
-            return timelineError.isEmpty() ? "Radar data not loaded" : "Radar data unavailable";
+            return UiTranslations.text(getContext(),
+                    timelineError.isEmpty() ? "Radar data not loaded" : "Radar data unavailable");
         }
-        String prefix = "Radar data";
-        return WeatherActivityFoundation.fetchedDataAgeLabel(prefix, timeline.fetchedAtMillis);
+        return WeatherActivityFoundation.fetchedDataAgeLabel(
+                getContext(), "Radar data", timeline.fetchedAtMillis);
+    }
+
+    void refreshStatusLabel() {
+        if (disposed || timelineLoading) return;
+        setSummary(statusText());
     }
 
     boolean isLoading() {
@@ -1073,7 +1078,8 @@ final class RadarPageView extends FrameLayout {
     }
 
     private void openUrl(String url) {
-        try { getContext().startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); }
+        if (!UpdateChecker.isSafeWebUrl(url, false)) return;
+        try { getContext().startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url.trim()))); }
         catch (Exception ignored) { }
     }
 

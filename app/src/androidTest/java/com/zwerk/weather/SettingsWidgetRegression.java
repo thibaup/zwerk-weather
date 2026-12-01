@@ -176,7 +176,20 @@ public final class SettingsWidgetRegression extends Instrumentation {
         ForecastViewsActivity.ForecastChartView chart = host.new ForecastChartView(
                 host, forecast, ZoneId.of("Europe/Brussels"), "Yesterday", "24 Oct", 1100, 520,
                 index -> selected[0] = index);
+        forecast.getJSONObject(0).put("precipitationMm", 0).put("precipitation", 90);
+        forecast.getJSONObject(1).put("precipitationMm", 20).put("precipitation", 10);
+        forecast.getJSONObject(2).put("precipitation", 70);
         chart.updateYesterday(summary, "Partial");
+        chart.setUseInches(false);
+        String description = chart.getContentDescription().toString();
+        check(description.contains("0 mm") && description.contains("20 mm")
+                        && !description.contains("%"),
+                "The daily Line chart describes both dry and wet totals when chance is present");
+        chart.setUseInches(true);
+        check(chart.getContentDescription().toString().contains(
+                        CombinedForecastData.formatAmount(20 / 25.4d, true, true)),
+                "The daily Line chart follows the precipitation unit");
+        chart.setUseInches(false);
         check(chart.getContentDescription().toString().contains("Yesterday, Partial")
                 && chart.getContentDescription().toString().contains(UiTranslations.text(host, "High") + " 11"),
                 "The historical range is described on the Line chart");
@@ -184,10 +197,18 @@ public final class SettingsWidgetRegression extends Instrumentation {
                 View.MeasureSpec.makeMeasureSpec(520, View.MeasureSpec.EXACTLY));
         chart.layout(0, 0, 1100, 520);
         Bitmap image = Bitmap.createBitmap(1100, 520, Bitmap.Config.ARGB_8888);
+        Bitmap changedProbabilityImg = Bitmap.createBitmap(1100, 520, Bitmap.Config.ARGB_8888);
         try {
             chart.draw(new Canvas(image));
+            forecast.getJSONObject(0).put("precipitation", 0);
+            forecast.getJSONObject(1).put("precipitation", 95);
+            forecast.getJSONObject(2).put("precipitation", 0);
+            chart.draw(new Canvas(changedProbabilityImg));
+            check(image.sameAs(changedProbabilityImg),
+                    "Changing chance alone leaves daily line heights and labels identical");
         } finally {
             image.recycle();
+            changedProbabilityImg.recycle();
         }
         long now = SystemClock.uptimeMillis();
         event(chart, now, MotionEvent.ACTION_DOWN, 50, 50, 0);
@@ -201,46 +222,18 @@ public final class SettingsWidgetRegression extends Instrumentation {
         check(selected[0] == 9, "The tenth forecast day remains available");
 
         selected[0] = -1;
-        chart.setCombinedMode(true, CombinedForecastData.PRECIP_STYLE_LINE);
         chart.measure(View.MeasureSpec.makeMeasureSpec(1100, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(480, View.MeasureSpec.EXACTLY));
         chart.layout(0, 0, 1100, 480);
         Bitmap combinedImg = Bitmap.createBitmap(1100, 480, Bitmap.Config.ARGB_8888);
         try {
             chart.draw(new Canvas(combinedImg));
-            chart.setPrecipitationStyle(CombinedForecastData.PRECIP_STYLE_COLUMNS);
-            chart.draw(new Canvas(combinedImg));
         } finally {
             combinedImg.recycle();
         }
         event(chart, now, MotionEvent.ACTION_DOWN, 150, 50, 90);
         event(chart, now, MotionEvent.ACTION_UP, 150, 50, 110);
-        check(selected[0] == 0, "Combined Line chart column taps open day hourly details");
-
-        double[] hourlyTemps = {12.0, 14.0, 17.0, 15.0};
-        double[] hourlyRain = {0.0, 0.1, 2.4, 0.4};
-        String[] hourlyTimes = {"12:00", "13:00", "14:00", "15:00"};
-        String[] hourlyTempLabels = {"12°", "14°", "17°", "15°"};
-        String[] hourlyRainLabels = {"", "0.1", "2.4", "0.4"};
-        String[] hourlyKeys = {"h:0", "h:1", "h:2", "h:3"};
-        HourlyDayChartView hourlyOverlay = new HourlyDayChartView(context, hourlyTemps, hourlyRain,
-                hourlyTimes, hourlyTempLabels, hourlyRainLabels, hourlyKeys, hourlyKeys, 1,
-                index -> { }, index -> { });
-        hourlyOverlay.setCombinedOverlay(true, CombinedForecastData.PRECIP_STYLE_LINE, false);
-        hourlyOverlay.measure(View.MeasureSpec.makeMeasureSpec(900, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
-        int overlayHeight = Math.max(200, hourlyOverlay.getMeasuredHeight());
-        hourlyOverlay.layout(0, 0, 900, overlayHeight);
-        Bitmap hourlyImg = Bitmap.createBitmap(900, overlayHeight, Bitmap.Config.ARGB_8888);
-        try {
-            hourlyOverlay.draw(new Canvas(hourlyImg));
-            hourlyOverlay.setCombinedOverlay(true, CombinedForecastData.PRECIP_STYLE_LINE, true);
-            hourlyOverlay.draw(new Canvas(hourlyImg));
-            hourlyOverlay.setCombinedOverlay(true, CombinedForecastData.PRECIP_STYLE_COLUMNS);
-            hourlyOverlay.draw(new Canvas(hourlyImg));
-        } finally {
-            hourlyImg.recycle();
-        }
+        check(selected[0] == 0, "Daily Line chart column taps open day hourly details");
 
         ZoneId zone = ZoneId.of("Europe/Brussels");
         Instant windowStart = Instant.now().minusSeconds(120);
@@ -262,37 +255,6 @@ public final class SettingsWidgetRegression extends Instrumentation {
         Bitmap minuteImg = Bitmap.createBitmap(900, 420, Bitmap.Config.ARGB_8888);
         try {
             minuteGraph.draw(new Canvas(minuteImg));
-            long startMs = windowStart.toEpochMilli();
-            long[] tempEpochs = {
-                    startMs - 1_800_000L,
-                    startMs + 1_800_000L,
-                    startMs + 5_400_000L,
-                    startMs + 9_000_000L,
-                    startMs + 12_600_000L,
-                    startMs + 16_200_000L,
-                    startMs + 19_800_000L,
-                    startMs + 23_400_000L
-            };
-            double[] tempVals = {14.0, 15.0, 17.0, 18.0, 16.0, 15.0, 14.0, 13.0};
-            String[] tempLabels = {"14°", "15°", "17°", "18°", "16°", "15°", "14°", "13°"};
-            minuteGraph.setTemperatureSeries(tempEpochs, tempVals, tempLabels, "°C");
-            Double midTemp = minuteGraph.temperatureAt(startMs + 3_600_000L);
-            check(midTemp != null && Math.abs(midTemp - 16.0d) < 0.05d,
-                    "Minute precipitation graph interpolates overlaid hourly temperature");
-            minuteGraph.draw(new Canvas(minuteImg));
-            minuteGraph.setCompactCombinedLayout(true);
-            minuteGraph.measure(View.MeasureSpec.makeMeasureSpec(900, View.MeasureSpec.EXACTLY),
-                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
-            check(minuteGraph.getMeasuredHeight() == hourlyOverlay.getMeasuredHeight(),
-                    "Compact 6h minute graph matches 24h combined hourly chart height");
-            minuteGraph.layout(0, 0, 900, minuteGraph.getMeasuredHeight());
-            Bitmap compactMinuteImg = Bitmap.createBitmap(
-                    900, Math.max(1, minuteGraph.getMeasuredHeight()), Bitmap.Config.ARGB_8888);
-            try {
-                minuteGraph.draw(new Canvas(compactMinuteImg));
-            } finally {
-                compactMinuteImg.recycle();
-            }
         } finally {
             minuteImg.recycle();
         }
@@ -352,13 +314,27 @@ public final class SettingsWidgetRegression extends Instrumentation {
                 .put("end", now + (i + 1) * 3_600_000L).put("precipitationMm", amounts[i]));
         PrecipitationWidgetData data = new PrecipitationWidgetData(hours, null, now);
         Bitmap bitmap = PrecipitationWidgetChart.render(data, 280, 80,
-                new String[]{"Now", "+3h", "+6h"}, "No forecast available", 1f);
+                new String[]{"Now", "+3h", "+6h"}, "No forecast available", 1f, false, 2f,
+                CombinedForecastData.PRECIP_STYLE_COLUMNS);
         check(bitmap.getWidth() == 560 && bitmap.getHeight() == 160, "chart resolution must follow allocation");
         check(Color.alpha(bitmap.getPixel(337, 50)) > 200, "rain bars must be visible above the baseline");
         check(Color.alpha(bitmap.getPixel(96, 50)) == 0, "zero quantity must not become a rain bar");
         bitmap.recycle();
+        Bitmap lineBitmap = PrecipitationWidgetChart.render(data, 280, 80,
+                new String[]{"Now", "+3h", "+6h"}, "No forecast available", 1f);
+        try {
+            check(lineBitmap.getWidth() == 560 && lineBitmap.getHeight() == 160,
+                    "default line chart resolution must follow allocation");
+            check(Color.alpha(lineBitmap.getPixel(337, 50)) > 0,
+                    "default rain line area must be visible above the baseline");
+            check(Color.alpha(lineBitmap.getPixel(96, 50)) == 0,
+                    "default rain line keeps zero intervals empty");
+        } finally {
+            lineBitmap.recycle();
+        }
         Bitmap inchesBitmap = PrecipitationWidgetChart.render(data, 280, 80,
-                new String[]{"Now", "+3h", "+6h"}, "No forecast available", 1f, true, 2f);
+                new String[]{"Now", "+3h", "+6h"}, "No forecast available", 1f, true, 2f,
+                CombinedForecastData.PRECIP_STYLE_COLUMNS);
         try {
             check(inchesBitmap.getWidth() == 560 && inchesBitmap.getHeight() == 160,
                     "inches chart overload matches allocation");
@@ -555,22 +531,37 @@ public final class SettingsWidgetRegression extends Instrumentation {
             ApiKeyStore.delete(context, tempKeyFile);
         }
 
-        // 2. UpdateChecker URL validation (HTTPS github.com / *.githubusercontent.com only).
+        // 2. UpdateChecker URL validation (HTTPS thibaup/zwerk-weather / release asset hosts only).
         Method isAllowed = UpdateChecker.class.getDeclaredMethod("isAllowedUpdateUrl", String.class);
         isAllowed.setAccessible(true);
         check(Boolean.TRUE.equals(isAllowed.invoke(null,
-                "https://github.com/thiba/zwerk-weather/releases/download/v1.5.2/app.apk")),
+                "https://github.com/thibaup/zwerk-weather/releases/download/v1.5.2/app.apk")),
                 "UpdateChecker accepts HTTPS github.com release URL");
         check(Boolean.TRUE.equals(isAllowed.invoke(null,
                 "https://objects.githubusercontent.com/github-production-release-asset/12345")),
                 "UpdateChecker accepts HTTPS objects.githubusercontent.com asset URL");
         check(Boolean.FALSE.equals(isAllowed.invoke(null,
-                "http://github.com/thiba/zwerk-weather/releases/download/v1.5.2/app.apk")),
+                "http://github.com/thibaup/zwerk-weather/releases/download/v1.5.2/app.apk")),
                 "UpdateChecker rejects plaintext HTTP URL");
         check(Boolean.FALSE.equals(isAllowed.invoke(null, "https://evil.example/app.apk")),
                 "UpdateChecker rejects untrusted HTTPS host");
         check(Boolean.FALSE.equals(isAllowed.invoke(null, "https://github.com.evil.example/app.apk")),
                 "UpdateChecker rejects spoofed subdomain host");
+        check(Boolean.FALSE.equals(isAllowed.invoke(null,
+                "https://evil.example\\@github.com/thibaup/zwerk-weather/releases/download/v1.5.2/app.apk")),
+                "UpdateChecker rejects backslash authority bypass");
+        check(Boolean.FALSE.equals(isAllowed.invoke(null,
+                "https://user@github.com/thibaup/zwerk-weather/releases/download/v1.5.2/app.apk")),
+                "UpdateChecker rejects userInfo authority");
+        check(Boolean.FALSE.equals(isAllowed.invoke(null,
+                "https://github.com:8443/thibaup/zwerk-weather/releases/download/v1.5.2/app.apk")),
+                "UpdateChecker rejects non-443 port");
+        check(Boolean.FALSE.equals(isAllowed.invoke(null,
+                "https://github.com/other/repo/releases/download/v1.5.2/app.apk")),
+                "UpdateChecker rejects foreign GitHub repository");
+        check(Boolean.FALSE.equals(isAllowed.invoke(null,
+                "https://raw.githubusercontent.com/other/repo/main/app.apk")),
+                "UpdateChecker rejects arbitrary githubusercontent subdomain");
         check(Boolean.FALSE.equals(isAllowed.invoke(null, "")),
                 "UpdateChecker rejects empty URL");
         check(Boolean.FALSE.equals(isAllowed.invoke(null, (Object) null)),
@@ -641,31 +632,125 @@ public final class SettingsWidgetRegression extends Instrumentation {
             if (mapClient != null) mapClient.dispose();
             restore(uiPrefs, originalUi);
         }
+
+        // 5. V2.0.0: Multi-key pool, 3-way OpenWeather provider config, and widget line-style defaults.
+        checkV2Regressions(context);
+    }
+
+    private void checkV2Regressions(Context context) throws Exception {
+        // Default widget precipitation style is Line (matching Forecast).
+        WidgetConfiguration defaultCfg = new WidgetConfiguration("", 100, true, true);
+        check(CombinedForecastData.PRECIP_STYLE_LINE.equals(defaultCfg.precipitationStyle),
+                "WidgetConfiguration defaults precipitationStyle to line");
+        check(CombinedForecastData.PRECIP_STYLE_LINE.equals(
+                        CombinedForecastData.normalizePrecipitationStyle("unknown")),
+                "normalizePrecipitationStyle defaults unknown inputs to line");
+        check(CombinedForecastData.PRECIP_STYLE_COLUMNS.equals(
+                        CombinedForecastData.normalizePrecipitationStyle("columns")),
+                "normalizePrecipitationStyle preserves columns");
+
+        PrecipitationWidgetData rainData = new PrecipitationWidgetData(null, null, System.currentTimeMillis());
+        Bitmap rainLineBmp = PrecipitationWidgetChart.render(
+                rainData, 280, 100, new String[]{"Now", "3h", "6h"},
+                "Empty", 1f, false, 2f, CombinedForecastData.PRECIP_STYLE_LINE);
+        Bitmap rainColBmp = PrecipitationWidgetChart.render(
+                rainData, 280, 100, new String[]{"Now", "3h", "6h"},
+                "Empty", 1f, false, 2f, CombinedForecastData.PRECIP_STYLE_COLUMNS);
+        try {
+            check(rainLineBmp.getWidth() > 0 && rainLineBmp.getHeight() > 0,
+                    "PrecipitationWidgetChart renders cleanly in line mode");
+            check(rainColBmp.getWidth() > 0 && rainColBmp.getHeight() > 0,
+                    "PrecipitationWidgetChart renders cleanly in columns mode");
+        } finally {
+            rainLineBmp.recycle();
+            rainColBmp.recycle();
+        }
+
+        // Preserve user's real keys & preferences while testing OpenMeteoConfig & ApiKeyPool.
+        String[] prefNames = {WeatherPreferences.PREFS_NAME, "api_key_pool_state_v1",
+                "api_request_budgets_v1", "openweather_request_budgets_v1",
+                "google_weather_server_limits_v1"};
+        Map<String, Map<String, ?>> prefBackups = new HashMap<>();
+        for (String name : prefNames) {
+            prefBackups.put(name, new HashMap<>(context.getSharedPreferences(name, 0).getAll()));
+        }
+        String[] keyFiles = {"weather_api_key", "weather_api_keys_v2",
+                "openweather_api_keys_v2", "open_meteo_customer_key", "open_meteo_api_keys_v2"};
+        Map<String, byte[]> fileBackups = new HashMap<>();
+        for (String name : keyFiles) {
+            File f = new File(context.getFilesDir(), name);
+            if (f.isFile()) fileBackups.put(name, Files.readAllBytes(f.toPath()));
+        }
+        try {
+            OpenMeteoConfig.setProvider(context, OpenMeteoConfig.OPEN_WEATHER);
+            OpenMeteoConfig.setPrecipitationProvider(context, OpenMeteoConfig.OPEN_WEATHER);
+            check(OpenMeteoConfig.isOpenWeather(context)
+                            && OpenMeteoConfig.isPrecipitationOpenWeather(context)
+                            && OpenMeteoConfig.OPEN_WEATHER.equals(OpenMeteoConfig.cacheScope(context))
+                            && OpenMeteoConfig.OPEN_WEATHER.equals(OpenMeteoConfig.precipitationCacheScope(context)),
+                    "OpenMeteoConfig round-trips OpenWeather 4.0 provider and cache scopes");
+
+            ApiKeyPool.saveAll(context, ApiKeyPool.Provider.OPEN_WEATHER, java.util.Collections.emptyList(), "");
+            ApiKeyPool.KeyEntry k1 = ApiKeyPool.addKey(
+                    context, ApiKeyPool.Provider.OPEN_WEATHER, "Primary", "owm-test-key-alpha-1");
+            ApiKeyPool.KeyEntry k2 = ApiKeyPool.addKey(
+                    context, ApiKeyPool.Provider.OPEN_WEATHER, "Backup", "owm-test-key-beta-2");
+            check(ApiKeyPool.list(context, ApiKeyPool.Provider.OPEN_WEATHER).size() == 2,
+                    "ApiKeyPool persists multiple OpenWeather keys encrypted at rest");
+            OpenWeatherRequestBudgetManager.setLimits(context, 1, 10);
+            OpenWeatherRequestBudgetManager.resetUsage(context);
+            check(OpenWeatherRequestBudgetManager.tryAcquireForKey(context, k1.value).allowed,
+                    "OpenWeather key 1 allows first request");
+            check(!OpenWeatherRequestBudgetManager.hasCapacityForKey(context, k1.value),
+                    "OpenWeather key 1 respects daily limit");
+            ApiKeyPool.KeyEntry rotated = ApiKeyPool.selectAvailableKey(
+                    context, ApiKeyPool.Provider.OPEN_WEATHER,
+                    entry -> OpenWeatherRequestBudgetManager.hasCapacityForKey(context, entry.value));
+            check(rotated != null && rotated.id.equals(k2.id),
+                    "ApiKeyPool automatically rotates to backup key when primary hits limit");
+        } finally {
+            for (String name : prefNames) restore(context.getSharedPreferences(name, 0), prefBackups.get(name));
+            for (String name : keyFiles) {
+                File f = new File(context.getFilesDir(), name);
+                byte[] orig = fileBackups.get(name);
+                if (orig != null) Files.write(f.toPath(), orig);
+                else if (f.exists()) f.delete();
+            }
+        }
     }
 
     private void checkReset(Context context) throws Exception {
         String[] names = {WeatherPreferences.PREFS_NAME, "APP_LOCALE", "api_request_budgets_v1",
-                "open_meteo_request_budgets_v1", CityManagerActivity.PREFS_NAME};
+                "open_meteo_request_budgets_v1", "openweather_request_budgets_v1", CityManagerActivity.PREFS_NAME};
         Map<String, Map<String, ?>> originals = new HashMap<>();
         for (String name : names) originals.put(name, new HashMap<>(context.getSharedPreferences(name, 0).getAll()));
         Map<String, byte[]> credentials = new HashMap<>();
-        for (String name : new String[]{"weather_api_key", "open_meteo_customer_key"}) {
+        for (String name : new String[]{"weather_api_key", "weather_api_keys_v2",
+                "openweather_api_keys_v2", "open_meteo_customer_key", "open_meteo_api_keys_v2"}) {
             File file = new File(context.getFilesDir(), name);
             if (file.isFile()) credentials.put(name, Files.readAllBytes(file.toPath()));
         }
         try {
             SharedPreferences ui = context.getSharedPreferences(WeatherPreferences.PREFS_NAME, 0);
             ui.edit().remove(WeatherPreferences.PREF_SHOW_YESTERDAY)
-                    .remove(WeatherPreferences.PREF_COMBINED_FORECAST)
-                    .remove(WeatherPreferences.PREF_COMBINED_PRECIP_STYLE)
+                    .remove(WeatherPreferences.PREF_PRECIPITATION_PAGE)
+                    .remove(WeatherPreferences.PREF_ANIMATION_PERFORMANCE)
+                    .remove(WeatherPreferences.PREF_SKY_RENDER_QUALITY)
                     .remove(WeatherPreferences.PREF_PRECIPITATION_UNIT)
                     .remove(WeatherPreferences.PREF_RADAR_OPACITY)
                     .remove(WeatherPreferences.PREF_RADAR_SPEED).commit();
             WeatherPreferences initialPrefs = new WeatherPreferences(context);
             check(!initialPrefs.showYesterday(), "Yesterday is hidden by default");
-            check(!initialPrefs.combinedForecastMode(), "Combined forecast mode is off by default");
-            check(CombinedForecastData.PRECIP_STYLE_LINE.equals(initialPrefs.combinedPrecipitationStyle()),
-                    "Combined precipitation defaults to line style");
+            check(initialPrefs.precipitationPageEnabled(), "The Rain tab appears by default");
+            check(WeatherPreferences.ANIM_PERF_HIGH.equals(initialPrefs.animationPerformance()),
+                    "Animation performance defaults to full FPS");
+            check(WeatherPreferences.SKY_QUALITY_MEDIUM.equals(initialPrefs.skyRenderQuality())
+                            && initialPrefs.skyRenderScale() == 0.5f,
+                    "Render detail defaults to half resolution");
+            check(WeatherPreferences.skyRenderScaleFor(WeatherPreferences.SKY_QUALITY_HIGH) == 1.0f
+                            && WeatherPreferences.skyRenderScaleFor(WeatherPreferences.SKY_QUALITY_LOW) == 0.25f
+                            && WeatherPreferences.skyRenderScaleFor("unexpected") == 0.5f,
+                    "Render detail scales map high, low, and fallback to native, quarter, and half");
             check(WeatherPreferences.PRECIP_MM.equals(initialPrefs.precipitationUnit(false))
                     && WeatherPreferences.PRECIP_IN.equals(initialPrefs.precipitationUnit(true)),
                     "Precipitation unit follows temperature unit when unset");
@@ -679,9 +764,11 @@ public final class SettingsWidgetRegression extends Instrumentation {
                     "Millimeters precipitation works independently of Fahrenheit");
             ui.edit().putInt(WeatherPreferences.PREF_TILE_TRANSPARENCY, 3).putString("temperature_unit", "F")
                     .putBoolean(WeatherPreferences.PREF_SHOW_YESTERDAY, true)
-                    .putBoolean(WeatherPreferences.PREF_COMBINED_FORECAST, true)
-                    .putString(WeatherPreferences.PREF_COMBINED_PRECIP_STYLE,
-                            CombinedForecastData.PRECIP_STYLE_COLUMNS)
+                    .putBoolean(WeatherPreferences.PREF_PRECIPITATION_PAGE, false)
+                    .putString(WeatherPreferences.PREF_ANIMATION_PERFORMANCE,
+                            WeatherPreferences.ANIM_PERF_BATTERY)
+                    .putString(WeatherPreferences.PREF_SKY_RENDER_QUALITY,
+                            WeatherPreferences.SKY_QUALITY_HIGH)
                     .putString(WeatherPreferences.PREF_PRECIPITATION_UNIT, WeatherPreferences.PRECIP_IN)
                     .putInt(WeatherPreferences.PREF_RADAR_OPACITY, 45)
                     .putFloat(WeatherPreferences.PREF_RADAR_SPEED, 2.0f)
@@ -690,18 +777,20 @@ public final class SettingsWidgetRegression extends Instrumentation {
                     .putInt("widget_transparency", 88).putString("widget_colour", "custom")
                     .putBoolean("weather_detail_uv_index", false).putBoolean("weather_detail_dew_point", true)
                     .putString("_test_internal_state", "keep").commit();
-            check(new WeatherPreferences(context).combinedForecastMode(),
-                    "Combined forecast mode can be enabled");
+            WeatherPreferences savedLayout = new WeatherPreferences(context);
+            check(!savedLayout.precipitationPageEnabled(), "The Rain tab can be hidden");
             ApiRequestBudgetManager.applyProfile(context, ApiRequestBudgetManager.PROFILE_CONSERVATIVE);
             OpenMeteoRequestBudgetManager.setLimits(context, 20, 300);
             WeatherSettingsDefaults.restore(context);
             WeatherPreferences defaults = new WeatherPreferences(context);
-            check(defaults.tileTransparency() == 70 && "C".equals(defaults.temperatureUnit()), "reset display and units");
-            check(defaults.animationsAllowed() && ui.getBoolean("radar_page_enabled", true), "reset animation and pages");
+            check(defaults.tileTransparency() == 60 && "C".equals(defaults.temperatureUnit()), "reset display and units");
+            check(defaults.animationsAllowed()
+                    && WeatherPreferences.ANIM_PERF_HIGH.equals(defaults.animationPerformance())
+                    && WeatherPreferences.SKY_QUALITY_MEDIUM.equals(defaults.skyRenderQuality())
+                    && defaults.skyRenderScale() == 0.5f
+                    && ui.getBoolean("radar_page_enabled", true), "reset animation and pages");
             check(!defaults.showYesterday(), "Reset hides Yesterday");
-            check(!defaults.combinedForecastMode(), "Reset disables combined forecast mode");
-            check(CombinedForecastData.PRECIP_STYLE_LINE.equals(defaults.combinedPrecipitationStyle()),
-                    "Reset restores default combined line precipitation style");
+            check(defaults.precipitationPageEnabled(), "Reset restores the Rain tab");
             check(!ui.contains(WeatherPreferences.PREF_PRECIPITATION_UNIT) && !defaults.isPrecipitationInches(),
                     "Reset clears independent precipitation unit preference");
             check(!ui.contains(WeatherPreferences.PREF_RADAR_OPACITY)
@@ -722,10 +811,14 @@ public final class SettingsWidgetRegression extends Instrumentation {
             check(!context.getSharedPreferences("open_meteo_request_budgets_v1", 0).contains("daily_limit")
                     && !context.getSharedPreferences("open_meteo_request_budgets_v1", 0).contains("monthly_limit"),
                     "reset Open-Meteo request limits");
+            check(!context.getSharedPreferences("openweather_request_budgets_v1", 0).contains("daily_limit")
+                    && !context.getSharedPreferences("openweather_request_budgets_v1", 0).contains("monthly_limit"),
+                    "reset OpenWeather request limits");
             check("keep".equals(ui.getString("_test_internal_state", "")), "preserve unrelated internal state");
             check(context.getSharedPreferences(CityManagerActivity.PREFS_NAME, 0).getAll()
                     .equals(originals.get(CityManagerActivity.PREFS_NAME)), "preserve saved cities");
-            for (String name : new String[]{"api_request_budgets_v1", "open_meteo_request_budgets_v1"}) {
+            for (String name : new String[]{"api_request_budgets_v1", "open_meteo_request_budgets_v1",
+                    "openweather_request_budgets_v1"}) {
                 Map<String, ?> after = context.getSharedPreferences(name, 0).getAll();
                 for (Map.Entry<String, ?> entry : originals.get(name).entrySet()) {
                     if (entry.getKey().equals("profile") || entry.getKey().startsWith("limit_")

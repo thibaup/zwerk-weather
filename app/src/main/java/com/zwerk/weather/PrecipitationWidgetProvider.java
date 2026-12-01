@@ -74,8 +74,26 @@ public final class PrecipitationWidgetProvider extends AppWidgetProvider {
     /** Publish only the needed minute segments, when they belong to the current base forecast. */
     static void publishMinute(Context context, JSONObject response, long fetchedAt,
             double latitude, double longitude) {
+        publishMinute(context, "", response, fetchedAt, latitude, longitude);
+    }
+
+    static void publishMinute(Context context, String cityId, JSONObject response, long fetchedAt,
+            double latitude, double longitude) {
         publishMinute(context, response, fetchedAt, latitude, longitude,
                 WidgetConfiguration.snapshot(context, ""));
+        if (cityId != null && !cityId.isEmpty() && hasPinnedWidgetForCity(context, cityId)) {
+            publishMinute(context, response, fetchedAt, latitude, longitude,
+                    WidgetConfiguration.snapshot(context, cityId));
+        }
+    }
+
+    private static boolean hasPinnedWidgetForCity(Context context, String cityId) {
+        for (int id : widgetIds(context)) {
+            if (cityId.equals(WidgetConfiguration.read(context, id).cityId)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     static void publishMinute(Context context, JSONObject response, long fetchedAt,
@@ -209,10 +227,12 @@ public final class PrecipitationWidgetProvider extends AppWidgetProvider {
         String resolution = UiTranslations.text(localized,
                 data.hasMinuteDetail ? (data.hasHourlyDetail ? "Minute + hourly" : "Minute") : "Hourly");
         boolean complete = data.knownBins == PrecipitationWidgetData.BIN_COUNT;
+        String styleLabel = CombinedForecastData.PRECIP_STYLE_COLUMNS.equals(config.precipitationStyle)
+                ? "10 min bars" : "10 min line";
         String summary = data.knownBins == 0 ? UiTranslations.text(localized, "No forecast available")
                 : amountText + " · "
                         + UiTranslations.text(localized, complete ? "Total" : "Partial forecast")
-                        + " · " + UiTranslations.text(localized, "10 min bars");
+                        + " · " + UiTranslations.text(localized, styleLabel);
         String title = UiTranslations.text(localized, "Next 6 hours");
         if (config.showDetails && data.knownBins > 0) {
             title += " · " + (complete ? amountText : UiTranslations.text(localized, "Partial") + " " + amountText);
@@ -226,9 +246,11 @@ public final class PrecipitationWidgetProvider extends AppWidgetProvider {
                         zone)} : null;
         float density = context.getResources().getDisplayMetrics().density;
         try {
-            Bitmap chart = PrecipitationWidgetChart.render(data, widthDp - 28, heightDp - 44,
+            Bitmap chart = PrecipitationWidgetChart.render(
+                    data, Math.max(80, widthDp - 28), Math.max(24, heightDp - 44),
                     labels, UiTranslations.text(localized, "No forecast available"),
-                    config.textScalePercent / 100f, precipInches, density);
+                    config.textScalePercent / 100f, precipInches, density,
+                    config.precipitationStyle);
             views.setImageViewBitmap(R.id.precip_widget_chart, chart);
         } catch (OutOfMemoryError ignored) {
             // Never substitute sample rain for a missing real forecast.

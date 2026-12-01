@@ -14,6 +14,7 @@ final class OpenMeteoRequestBudgetManager {
     private static final String KEY_MONTHLY_LIMIT = "monthly_limit";
     private static final String KEY_TODAY = "today_total";
     private static final String KEY_THIS_MONTH = "month_total";
+    private static final String TRACKED_KEY_IDS = "tracked_key_ids";
     private static final int FREE_LOCAL_DAILY = 5_000;
     private static final int FREE_LOCAL_MONTHLY = 150_000;
     private static final Object LOCK = new Object();
@@ -83,6 +84,38 @@ final class OpenMeteoRequestBudgetManager {
     }
 
     static Decision tryAcquire(Context context, Category category) {
+        return tryAcquireForKey(context, category, "");
+    }
+
+    static Usage usageForKey(Context context, String apiKey) {
+        String keyId = ApiKeyPool.keyId(apiKey);
+        if (keyId.isEmpty()) return usage(context);
+        synchronized (LOCK) {
+            SharedPreferences prefs = prefs(context);
+            rollIfNeeded(prefs);
+            return new Usage(
+                    prefs.getInt(keyDayPref(keyId), 0),
+                    prefs.getInt(keyMonthPref(keyId), 0),
+                    dailyLimit(prefs, context), monthlyLimit(prefs, context),
+                    new int[Category.values().length], new int[Category.values().length]);
+        }
+    }
+
+    static boolean hasCapacityForKey(Context context, String apiKey) {
+        synchronized (LOCK) {
+            SharedPreferences prefs = prefs(context);
+            if (!rollIfNeeded(prefs)) return false;
+            int dailyLimit = dailyLimit(prefs, context);
+            int monthlyLimit = monthlyLimit(prefs, context);
+            String keyId = ApiKeyPool.keyId(apiKey);
+            int today = keyId.isEmpty() ? prefs.getInt(KEY_TODAY, 0) : prefs.getInt(keyDayPref(keyId), 0);
+            int month = keyId.isEmpty() ? prefs.getInt(KEY_THIS_MONTH, 0) : prefs.getInt(keyMonthPref(keyId), 0);
+            if (dailyLimit > 0 && today >= dailyLimit) return false;
+            return monthlyLimit <= 0 || month < monthlyLimit;
+        }
+    }
+
+    static Decision tryAcquireForKey(Context context, Category category, String apiKey) {
         synchronized (LOCK) {
             SharedPreferences prefs = prefs(context);
             if (!rollIfNeeded(prefs)) {
@@ -92,10 +125,13 @@ final class OpenMeteoRequestBudgetManager {
             int month = prefs.getInt(KEY_THIS_MONTH, 0);
             int dailyLimit = dailyLimit(prefs, context);
             int monthlyLimit = monthlyLimit(prefs, context);
-            if (dailyLimit > 0 && today >= dailyLimit) {
+            String keyId = ApiKeyPool.keyId(apiKey);
+            int keyToday = keyId.isEmpty() ? today : prefs.getInt(keyDayPref(keyId), 0);
+            int keyMonth = keyId.isEmpty() ? month : prefs.getInt(keyMonthPref(keyId), 0);
+            if (dailyLimit > 0 && keyToday >= dailyLimit) {
                 return new Decision(false, "Open-Meteo daily app limit reached.");
             }
-            if (monthlyLimit > 0 && month >= monthlyLimit) {
+            if (monthlyLimit > 0 && keyMonth >= monthlyLimit) {
                 return new Decision(false, "Open-Meteo monthly app limit reached.");
             }
             if (today == Integer.MAX_VALUE || month == Integer.MAX_VALUE) {
@@ -103,14 +139,19 @@ final class OpenMeteoRequestBudgetManager {
             }
             int categoryToday = prefs.getInt(categoryDayKey(category), 0);
             int categoryMonth = prefs.getInt(categoryMonthKey(category), 0);
-            boolean saved = prefs.edit()
+            SharedPreferences.Editor editor = prefs.edit()
                     .putInt(KEY_TODAY, today + 1)
                     .putInt(KEY_THIS_MONTH, month + 1)
                     .putInt(categoryDayKey(category), categoryToday == Integer.MAX_VALUE
                             ? categoryToday : categoryToday + 1)
                     .putInt(categoryMonthKey(category), categoryMonth == Integer.MAX_VALUE
-                            ? categoryMonth : categoryMonth + 1)
-                    .commit();
+                            ? categoryMonth : categoryMonth + 1);
+            if (!keyId.isEmpty()) {
+                editor.putInt(keyDayPref(keyId), keyToday == Integer.MAX_VALUE ? keyToday : keyToday + 1)
+                        .putInt(keyMonthPref(keyId), keyMonth == Integer.MAX_VALUE ? keyMonth : keyMonth + 1);
+                trackKeyId(prefs, editor, keyId);
+            }
+            boolean saved = editor.commit();
             return saved ? new Decision(true, "")
                     : new Decision(false, "Could not count the Open-Meteo request.");
         }
@@ -134,7 +175,8 @@ final class OpenMeteoRequestBudgetManager {
 
     static void resetUsage(Context context) {
         synchronized (LOCK) {
-            SharedPreferences.Editor edit = prefs(context).edit()
+            SharedPreferences prefs = prefs(context);
+            SharedPreferences.Editor edit = prefs.edit()
                     .putString(KEY_DAY, LocalDate.now().toString())
                     .putString(KEY_MONTH, YearMonth.now().toString())
                     .putInt(KEY_TODAY, 0)
@@ -143,7 +185,10 @@ final class OpenMeteoRequestBudgetManager {
                 edit.putInt(categoryDayKey(category), 0);
                 edit.putInt(categoryMonthKey(category), 0);
             }
-            edit.apply();
+            for (String keyId : trackedKeyIds(prefs)) {
+                edit.remove(keyDayPref(keyId)).remove(keyMonthPref(keyId));
+            }
+            edit.remove(TRACKED_KEY_IDS).apply();
         }
     }
 
@@ -164,16 +209,45 @@ final class OpenMeteoRequestBudgetManager {
         boolean newMonth = !month.equals(prefs.getString(KEY_MONTH, ""));
         if (!newDay && !newMonth) return true;
         SharedPreferences.Editor edit = prefs.edit();
+        String[] keyIds = trackedKeyIds(prefs);
         if (newDay) {
             edit.putString(KEY_DAY, today).putInt(KEY_TODAY, 0);
             for (Category category : Category.values()) edit.putInt(categoryDayKey(category), 0);
+            for (String keyId : keyIds) edit.remove(keyDayPref(keyId));
         }
         if (newMonth) {
             edit.putString(KEY_MONTH, month).putInt(KEY_THIS_MONTH, 0);
             for (Category category : Category.values()) edit.putInt(categoryMonthKey(category), 0);
+            for (String keyId : keyIds) edit.remove(keyMonthPref(keyId));
         }
         return edit.commit();
     }
+
+    private static String[] trackedKeyIds(SharedPreferences prefs) {
+        String raw = prefs.getString(TRACKED_KEY_IDS, "");
+        if (raw == null || raw.isEmpty()) return new String[0];
+        java.util.ArrayList<String> list = new java.util.ArrayList<>();
+        for (String item : raw.split(",")) {
+            if (!item.isEmpty()) list.add(item);
+        }
+        return list.toArray(new String[0]);
+    }
+
+    private static void trackKeyId(
+            SharedPreferences prefs, SharedPreferences.Editor editor, String keyId) {
+        String existing = prefs.getString(TRACKED_KEY_IDS, "");
+        if (existing == null || existing.isEmpty()) {
+            editor.putString(TRACKED_KEY_IDS, keyId);
+            return;
+        }
+        for (String item : existing.split(",")) {
+            if (keyId.equals(item)) return;
+        }
+        if (existing.length() < 2048) editor.putString(TRACKED_KEY_IDS, existing + "," + keyId);
+    }
+
+    private static String keyDayPref(String keyId) { return "day_k_" + keyId; }
+    private static String keyMonthPref(String keyId) { return "month_k_" + keyId; }
 
     private static SharedPreferences prefs(Context context) {
         return context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);

@@ -19,8 +19,8 @@ final class RadarControlStyle {
 
     static GlassDrawable background(Context context) {
         int transparency = new WeatherPreferences(context).tileTransparency();
-        int top = Color.argb(74, 73, 133, 198);
-        int bottom = Color.argb(42, 67, 112, 167);
+        int top = GlassDrawable.DAY_TILE_TOP;
+        int bottom = GlassDrawable.DAY_TILE_BOTTOM;
         int edge = Color.argb(26, 255, 255, 255);
         if (context instanceof WeatherActivityFoundation) {
             WeatherActivityFoundation activity = (WeatherActivityFoundation) context;
@@ -71,7 +71,7 @@ final class RadarRefreshButton extends RadarIconButton {
             spinner.setInterpolator(new LinearInterpolator());
             spinner.setRepeatCount(ValueAnimator.INFINITE);
             spinner.setRepeatMode(ValueAnimator.RESTART);
-            spinner.addUpdateListener(animation -> {
+            AnimationPace.paceAnimator(getContext(), spinner, this, animation -> {
                 rotation = (float) animation.getAnimatedValue();
                 invalidate();
             });
@@ -132,6 +132,7 @@ final class RadarPlaybackButton extends RadarIconButton {
     static final int PAUSE = 1;
     static final int LOADING = 2;
     private final Path triangle = new Path();
+    private final AnimationPace.FrameScheduler loadingScheduler = new AnimationPace.FrameScheduler(this);
     private int mode = PLAY;
 
     RadarPlaybackButton(Context context) {
@@ -141,11 +142,17 @@ final class RadarPlaybackButton extends RadarIconButton {
 
     void setMode(int next) {
         mode = next;
+        if (next != LOADING) loadingScheduler.cancel();
         setContentDescription(UiTranslations.text(getContext(), next == PAUSE
                 ? "Pause radar animation"
                 : next == LOADING ? "Radar animation loading. Tap to cancel playback."
                 : "Play radar animation"));
         invalidate();
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        loadingScheduler.cancel();
+        super.onDetachedFromWindow();
     }
 
     @Override protected void onDraw(Canvas canvas) {
@@ -155,6 +162,7 @@ final class RadarPlaybackButton extends RadarIconButton {
         icon.setColor(Color.WHITE);
         icon.setStyle(Paint.Style.FILL);
         if (mode == PAUSE) {
+            loadingScheduler.cancel();
             canvas.drawRoundRect(cx - dp(7), cy - dp(9), cx - dp(2), cy + dp(9),
                     dp(1.5f), dp(1.5f), icon);
             canvas.drawRoundRect(cx + dp(2), cy - dp(9), cx + dp(7), cy + dp(9),
@@ -163,11 +171,18 @@ final class RadarPlaybackButton extends RadarIconButton {
             icon.setStyle(Paint.Style.STROKE);
             icon.setStrokeWidth(dp(3));
             icon.setStrokeCap(Paint.Cap.ROUND);
-            float turn = (SystemClock.uptimeMillis() % 1000L) * 0.36f;
+            long intervalMs = AnimationPace.frameIntervalMs(getContext());
+            long visualNow = AnimationPace.quantizedUptimeMs(SystemClock.uptimeMillis(), intervalMs);
+            float turn = (visualNow % 1000L) * 0.36f;
             iconBounds.set(cx - dp(9), cy - dp(9), cx + dp(9), cy + dp(9));
             canvas.drawArc(iconBounds, turn, 250f, false, icon);
-            postInvalidateDelayed(32L);
+            if (isAttachedToWindow() && isShown()) {
+                loadingScheduler.schedule(intervalMs);
+            } else {
+                loadingScheduler.cancel();
+            }
         } else {
+            loadingScheduler.cancel();
             triangle.reset();
             triangle.moveTo(cx - dp(5), cy - dp(9));
             triangle.lineTo(cx + dp(8), cy);

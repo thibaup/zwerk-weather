@@ -46,10 +46,9 @@ abstract class WeatherSettingsFlowActivity extends WeatherOverviewRenderingActiv
         }
         boolean actionReloadsBaseWeather = SettingsScreen.ACTION_API_KEY_CHANGED.equals(action)
                 || SettingsScreen.ACTION_OPEN_METEO_KEY_CHANGED.equals(action)
+                || SettingsScreen.ACTION_OPEN_WEATHER_KEY_CHANGED.equals(action)
                 || providerChanged
-                || SettingsScreen.ACTION_REFRESH.equals(action)
-                || SettingsScreen.ACTION_DEVICE_LOCATION.equals(action)
-                || SettingsScreen.ACTION_SELECTED_CITY.equals(action);
+                || SettingsScreen.ACTION_REFRESH.equals(action);
         if (airQualityChanged || pollenChanged || severeAlertsChanged) {
             // Clear changed optional state immediately. For actions that already reload base weather,
             // defer optional requests until the new weather generation succeeds; otherwise request
@@ -73,12 +72,17 @@ abstract class WeatherSettingsFlowActivity extends WeatherOverviewRenderingActiv
             if (OpenMeteoConfig.GOOGLE.equals(OpenMeteoConfig.provider(this))
                     && this instanceof MainActivity
                     && !((MainActivity) this).hasConfiguredApiKey()) {
-                ((MainActivity) this).showApiKeySetupDialog();
+                ((MainActivity) this).showApiKeySetupDialog(OpenMeteoConfig.GOOGLE);
+            } else if (OpenMeteoConfig.OPEN_WEATHER.equals(OpenMeteoConfig.provider(this))
+                    && this instanceof MainActivity
+                    && !ApiKeyPool.hasKeys(this, ApiKeyPool.Provider.OPEN_WEATHER)) {
+                ((MainActivity) this).showApiKeySetupDialog(OpenMeteoConfig.OPEN_WEATHER);
             } else {
                 refreshWeather(true);
             }
         } else if (SettingsScreen.ACTION_API_KEY_CHANGED.equals(action)
-                || SettingsScreen.ACTION_OPEN_METEO_KEY_CHANGED.equals(action)) {
+                || SettingsScreen.ACTION_OPEN_METEO_KEY_CHANGED.equals(action)
+                || SettingsScreen.ACTION_OPEN_WEATHER_KEY_CHANGED.equals(action)) {
             invalidateMinuteForecastState();
             refreshWeather(true, precipitationMode);
         } else if (SettingsScreen.ACTION_REFRESH.equals(action)) {
@@ -87,27 +91,25 @@ abstract class WeatherSettingsFlowActivity extends WeatherOverviewRenderingActiv
             if (unitChanged || displayUnitChanged || weatherDetailsChanged) rerenderLastWeather();
             if (precipitationProviderChanged) {
                 invalidateMinuteForecastState();
-                if (OpenMeteoConfig.GOOGLE.equals(
-                        OpenMeteoConfig.precipitationProvider(this))
+                String precipSource = OpenMeteoConfig.precipitationProvider(this);
+                if (OpenMeteoConfig.GOOGLE.equals(precipSource)
                         && this instanceof MainActivity
                         && !((MainActivity) this).hasConfiguredApiKey()) {
-                    ((MainActivity) this).showApiKeySetupDialog();
-                } else if (precipitationMode
-                        || (weatherPreferences.combinedForecastMode() && expandedDayIndex == 0)) {
+                    ((MainActivity) this).showApiKeySetupDialog(OpenMeteoConfig.GOOGLE);
+                } else if (OpenMeteoConfig.OPEN_WEATHER.equals(precipSource)
+                        && this instanceof MainActivity
+                        && !ApiKeyPool.hasKeys(this, ApiKeyPool.Provider.OPEN_WEATHER)) {
+                    ((MainActivity) this).showApiKeySetupDialog(OpenMeteoConfig.OPEN_WEATHER);
+                } else if (precipitationMode) {
                     ensureMinuteForecast(true);
                 }
             }
-        } else if (SettingsScreen.ACTION_DEVICE_LOCATION.equals(action)) {
-            selectDeviceLocationAndRefresh();
-        } else if (SettingsScreen.ACTION_SELECTED_CITY.equals(action)) {
-            applySelectedLocationResult(data);
         } else if (unitChanged || displayUnitChanged || airQualityChanged || pollenChanged
                 || severeAlertsChanged || weatherDetailsChanged) {
             if (unitChanged || displayUnitChanged || weatherDetailsChanged) rerenderLastWeather();
         } else if (precipitationProviderChanged) {
             invalidateMinuteForecastState();
-            if (precipitationMode
-                    || (weatherPreferences.combinedForecastMode() && expandedDayIndex == 0)) {
+            if (precipitationMode) {
                 ensureMinuteForecast(true);
             }
         }

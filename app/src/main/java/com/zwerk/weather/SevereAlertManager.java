@@ -84,8 +84,9 @@ final class SevereAlertManager {
         LocationTarget location = resolveLocation(app);
         if (location == null) return;
 
-        String key = ApiKeyStore.read(app, WeatherActivityFoundation.API_KEY_FILE);
-        if (key.isEmpty()) return;
+        boolean openWeather = OpenMeteoConfig.isOpenWeather(app);
+        if (openWeather && !ApiKeyPool.hasKeys(app, ApiKeyPool.Provider.OPEN_WEATHER)) return;
+        if (!openWeather && !ApiKeyPool.hasKeys(app, ApiKeyPool.Provider.GOOGLE)) return;
 
         Context localized = AppLocaleManager.wrap(app);
         String language = AppLocaleManager.activeLocale(localized).toLanguageTag();
@@ -97,7 +98,9 @@ final class SevereAlertManager {
             if (cached != null && cached.response != null) {
                 response = cached.response;
             } else {
-                response = fetchAlerts(app, location.lat, location.lon, language, key);
+                response = openWeather
+                        ? OpenWeatherClient.loadAlerts(app, location.lat, location.lon, language, null)
+                        : fetchAlerts(app, location.lat, location.lon, language);
                 if (!scopeCurrent(app, location)) return;
                 cache.write(location.lat, location.lon, language, response);
             }
@@ -169,7 +172,8 @@ final class SevereAlertManager {
 
             String title = alertTitle(selected);
             String area = selected.optString("areaName", "").trim();
-            String severity = prettyEnum(selected.optString("severity", ""));
+            String severity = UiTranslations.text(localized,
+                    prettyEnum(selected.optString("severity", "")));
             String bodyText = !area.isEmpty() && !severity.isEmpty()
                     ? severity + " · " + area
                     : (!area.isEmpty() ? area : severity);
@@ -184,8 +188,9 @@ final class SevereAlertManager {
                     .setAutoCancel(true)
                     .setContentIntent(pending)
                     .build();
+            String selectedId = selected.optString("alertId", "");
             try {
-                manager.notify(NOTIFICATION_ID, notification);
+                manager.notify("weather-alert:" + selectedId, NOTIFICATION_ID, notification);
             } catch (SecurityException ignored) {
                 return;
             }
@@ -194,8 +199,7 @@ final class SevereAlertManager {
             for (String id : current) {
                 if (known.contains(id)) notified.add(id);
             }
-            String selectedId = selected.optString("alertId", "");
-            if (!selectedId.isEmpty()) notified.add(selectedId);
+            notified.add(selectedId);
             prefs.edit()
                     .putString(PREF_NOTIFIED_ALERT_IDS, TextUtils.join("\n", notified))
                     .apply();
@@ -203,7 +207,7 @@ final class SevereAlertManager {
     }
 
     private static JSONObject fetchAlerts(Context app, double lat, double lon,
-            String language, String key) throws Exception {
+            String language) throws Exception {
         StringBuilder address = new StringBuilder(WeatherActivityFoundation.WEATHER_ALERTS_ENDPOINT)
                 .append("?location.latitude=").append(lat)
                 .append("&location.longitude=").append(lon);
@@ -223,7 +227,7 @@ final class SevereAlertManager {
                     : baseAddress + "&pageToken="
                             + URLEncoder.encode(pageToken, StandardCharsets.UTF_8.name());
             JSONObject page = BackgroundWeatherRequest.request(
-                    app, pageAddress, DiagnosticLog.Area.OPTIONAL, key);
+                    app, pageAddress, DiagnosticLog.Area.OPTIONAL);
             if (response == null) response = page;
             JSONArray pageAlerts = page.optJSONArray("weatherAlerts");
             if (pageAlerts != null) {
@@ -303,6 +307,7 @@ final class SevereAlertManager {
 
     private static String prettyEnum(String value) {
         if (value == null || value.trim().isEmpty()) return "";
+        if ("SEVERITY_UNKNOWN".equalsIgnoreCase(value.trim())) return "Unknown";
         String normalized = value.trim().toLowerCase(Locale.ROOT).replace('_', ' ');
         return Character.toUpperCase(normalized.charAt(0)) + normalized.substring(1);
     }

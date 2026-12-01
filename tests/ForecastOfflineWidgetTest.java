@@ -5,6 +5,7 @@ import android.content.SharedPreferences;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.File;
+import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -15,7 +16,7 @@ import java.util.HashMap;
 public final class ForecastOfflineWidgetTest {
     private static int checks;
     private static final long HOUR = ForecastClock.FRESH_MILLIS;
-    private static final String SCOPE = "city|open-meteo:auto";
+    private static final String SCOPE = "city|" + OpenMeteoConfig.OPEN_METEO + ":auto";
     private static final Context FORMAT_CONTEXT = new Context(null);
 
     private static void check(boolean value, String message) {
@@ -164,6 +165,9 @@ public final class ForecastOfflineWidgetTest {
 
         solarTimelineChecks();
         phoneClockChecks();
+        optionalForecastHourChecks();
+        openMeteoDaylightSavingChecks();
+        partialWidgetExpiryChecks();
 
         File dir = Files.createTempDirectory("zwerk-cache-test-").toFile();
         dir.deleteOnExit();
@@ -172,14 +176,14 @@ public final class ForecastOfflineWidgetTest {
         check(cache.readFresh(50.85, 4.35, "en", SCOPE) != null, "fresh disk cache readable");
         check(cache.readLastKnown(50.85, 4.35, "nl", SCOPE) == null, "language isolation");
         check(cache.readLastKnown(51.0, 4.35, "en", SCOPE) == null, "location isolation");
-        check(cache.readLastKnown(50.85, 4.35, "en", "city|open-meteo:ecmwf") == null, "model isolation");
+        check(cache.readLastKnown(50.85, 4.35, "en", "city|" + OpenMeteoConfig.OPEN_METEO + ":ecmwf") == null, "model isolation");
         File file = dir.listFiles()[0];
         long realNow = System.currentTimeMillis();
         ageFile(file, realNow - 2 * HOUR);
         check(cache.readFresh(50.85, 4.35, "en", SCOPE) == null && file.exists(),
                 "stale cache remains stored but is not a fresh hit");
         check(cache.readLastKnown(50.85, 4.35, "en", SCOPE) != null, "retained offline cache readable");
-        JSONObject wrong = new JSONObject(Files.readString(file.toPath())).put("locationId", "other|open-meteo:auto");
+        JSONObject wrong = new JSONObject(Files.readString(file.toPath())).put("locationId", "other|" + OpenMeteoConfig.OPEN_METEO + ":auto");
         Files.writeString(file.toPath(), wrong.toString());
         check(cache.readLastKnown(50.85, 4.35, "en", SCOPE) == null, "file identity is validated");
         cache.persist(50.85, 4.35, "en", SCOPE, current, hourly, daily);
@@ -199,6 +203,93 @@ public final class ForecastOfflineWidgetTest {
         JSONObject root = new JSONObject(Files.readString(file.toPath())).put("updatedAtMillis", fetchedAt);
         Files.writeString(file.toPath(), root.toString());
         if (!file.setLastModified(fetchedAt)) throw new AssertionError("Could not age fixture");
+    }
+
+    private static void optionalForecastHourChecks() {
+        ZoneId brussels = ZoneId.of("Europe/Brussels");
+        LocalDate october = LocalDate.of(2026, 10, 1);
+        check(!ForecastClock.matchesHour("2026-10-01T12:00:00Z", october, "12:00", brussels, null),
+                "UTC AQI must not match an equal local wall clock");
+        check(ForecastClock.matchesHour("2026-10-01T10:00:00Z", october, "12:00", brussels, null),
+                "UTC AQI is converted to local time");
+        check(ForecastClock.matchesHour("2026-10-01T12:00", october, "12:00", brussels, null),
+                "offset-less Open-Meteo hours are already local");
+        LocalDate fallBack = LocalDate.of(2026, 10, 25);
+        Instant second = Instant.parse("2026-10-25T01:00:00Z");
+        check(!ForecastClock.matchesHour("2026-10-25T02:00:00+02:00", fallBack, "02:00", brussels, second),
+                "first repeated hour cannot mask the second");
+        check(ForecastClock.matchesHour("2026-10-25T02:00:00+01:00", fallBack, "02:00", brussels, second),
+                "second repeated hour matches by instant");
+    }
+
+    private static void openMeteoDaylightSavingChecks() throws Exception {
+        Class<OpenMeteoForecastClient> client = OpenMeteoForecastClient.class;
+        Method responseClock = client.getDeclaredMethod("responseClock", JSONObject.class);
+        responseClock.setAccessible(true);
+        JSONObject metadata = new JSONObject();
+        Object clock = responseClock.invoke(null, new JSONObject().put("timezone", "Europe/Brussels")
+                .put("utc_offset_seconds", 7200));
+        Method adaptHourly = client.getDeclaredMethod("adaptHourly", JSONObject.class,
+                clock.getClass(), JSONObject.class);
+        adaptHourly.setAccessible(true);
+        Instant first = Instant.parse("2025-10-26T00:00:00Z");
+        Instant second = first.plusSeconds(3600);
+        Instant third = second.plusSeconds(3600);
+        JSONObject hourly = new JSONObject()
+                .put("time", new JSONArray().put(first.getEpochSecond()).put(second.getEpochSecond())
+                        .put(third.getEpochSecond()))
+                .put("temperature_2m", new JSONArray().put(10).put(11).put(12));
+        JSONArray hours = ((JSONObject) adaptHourly.invoke(null, hourly, clock, metadata))
+                .getJSONArray("forecastHours");
+        check(hours.length() == 3, "Open-Meteo keeps all three elapsed hours across fall-back");
+        JSONObject firstHour = hours.getJSONObject(0);
+        JSONObject secondHour = hours.getJSONObject(1);
+        check(firstHour.getJSONObject("displayDateTime").getInt("hours") == 2
+                        && secondHour.getJSONObject("displayDateTime").getInt("hours") == 2,
+                "Open-Meteo both fall-back hours display the same Brussels clock time");
+        check(firstHour.getJSONObject("interval").getString("startTime").equals(first.toString())
+                        && firstHour.getJSONObject("interval").getString("endTime").equals(second.toString())
+                        && secondHour.getJSONObject("interval").getString("startTime").equals(second.toString())
+                        && secondHour.getJSONObject("interval").getString("endTime").equals(third.toString()),
+                "Open-Meteo repeated hours have distinct, adjoining one-hour intervals");
+
+        Method adaptDaily = client.getDeclaredMethod("adaptDaily", JSONObject.class, JSONObject.class,
+                clock.getClass(), JSONObject.class);
+        adaptDaily.setAccessible(true);
+        Instant fixedOffsetMidnight = Instant.parse("2025-03-29T22:00:00Z");
+        JSONObject daily = new JSONObject()
+                .put("time", new JSONArray().put(fixedOffsetMidnight.getEpochSecond()))
+                .put("temperature_2m_max", new JSONArray().put(15));
+        JSONObject day = ((JSONObject) adaptDaily.invoke(null, daily, null, clock, metadata))
+                .getJSONArray("forecastDays").getJSONObject(0);
+        check(day.getJSONObject("displayDate").getInt("day") == 30,
+                "Open-Meteo calendar days decode with the response's fixed offset");
+        check("2025-03-29T23:00:00Z".equals(day.getJSONObject("interval").getString("startTime"))
+                        && "2025-03-30T22:00:00Z".equals(day.getJSONObject("interval").getString("endTime")),
+                "Open-Meteo daily interval uses the actual 23-hour spring-forward day");
+    }
+
+    private static void partialWidgetExpiryChecks() throws Exception {
+        long now = Instant.parse("2026-09-28T22:30:00Z").toEpochMilli();
+        long oldHours = now - HOUR + 60_000L;
+        long oldDays = now - HOUR + 120_000L;
+        Prefs prefs = new Prefs();
+        prefs.values.put("updated_epoch_ms", now);
+        prefs.values.put(WeatherWidgetTimeline.HOURLY_FETCHED_AT, oldHours);
+        prefs.values.put(WeatherWidgetTimeline.DAILY_FETCHED_AT, oldDays);
+        prefs.values.put("hourly_json", new JSONArray().put(compactHour(now, 9)).toString());
+        prefs.values.put("daily_json", new JSONArray().put(new JSONObject()
+                .put("start", now).put("end", now + 24 * HOUR)).toString());
+        WeatherWidgetTimeline retained = new WeatherWidgetTimeline(prefs, now);
+        check(retained.firstIndex == 0 && retained.days.length() == 1, "partial refresh keeps fresh sections");
+        check(retained.forecastFetchedAt(true) == oldHours, "refresh still uses the oldest needed section");
+        check(retained.nextChange(now) == oldHours + HOUR, "redraw at the first section expiration");
+        WeatherWidgetTimeline expiredHours = new WeatherWidgetTimeline(prefs, oldHours + HOUR);
+        check(expiredHours.retained && expiredHours.hours.length() == 0 && expiredHours.days.length() == 1,
+                "newer current conditions do not renew an older hourly payload");
+        WeatherWidgetTimeline expiredDays = new WeatherWidgetTimeline(prefs, oldDays + HOUR);
+        check(expiredDays.retained && expiredDays.days.length() == 0,
+                "the retained daily payload expires separately");
     }
 
     private static void solarTimelineChecks() throws Exception {

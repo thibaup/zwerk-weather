@@ -51,6 +51,8 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.annotation.RequiresApi;
+
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -63,12 +65,14 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 
 public class CityManagerActivity extends Activity {
     public static final String PREFS_NAME = "WEATHER_LOCATIONS";
@@ -212,37 +216,13 @@ public class CityManagerActivity extends Activity {
             activeDialog.dismiss();
             activeDialog = null;
         }
+        ActivityChrome.dismissTrackedDialogs(this);
         super.onDestroy();
     }
 
     private void configureWindow() {
         Window window = getWindow();
-        window.setStatusBarColor(Color.TRANSPARENT);
-        window.setNavigationBarColor(Color.TRANSPARENT);
-        window.setNavigationBarDividerColor(Color.TRANSPARENT);
-        if (Build.VERSION.SDK_INT >= 29) {
-            window.setStatusBarContrastEnforced(false);
-            window.setNavigationBarContrastEnforced(false);
-        }
-
-        View decor = window.getDecorView();
-        if (Build.VERSION.SDK_INT >= 30) {
-            window.setDecorFitsSystemWindows(false);
-            // Some platform builds are safer when the controller is obtained from the decor view
-            // after decor creation rather than directly from Window.
-            WindowInsetsController controller = decor.getWindowInsetsController();
-            if (controller != null) {
-                controller.setSystemBarsAppearance(
-                        0,
-                        WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                                | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
-            }
-        } else {
-            decor.setSystemUiVisibility(
-                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
-        }
+        ActivityChrome.configureEdgeToEdge(window, Color.TRANSPARENT, false);
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
     }
 
@@ -621,6 +601,11 @@ public class CityManagerActivity extends Activity {
         if (destroyed || generation != searchGeneration || !Geocoder.isPresent()) {
             return Collections.emptyList();
         }
+        if (Build.VERSION.SDK_INT >= 33) {
+            Geocoder geocoder = new Geocoder(getApplicationContext(), locale);
+            return Api33Geocoder.getFromLocationName(
+                    geocoder, query, MAX_GEOCODER_RESULTS, GEOCODER_FALLBACK_TIMEOUT_MS);
+        }
         final Future<List<Address>> future;
         try {
             future = fallbackGeocoderExecutor.submit(() -> {
@@ -645,6 +630,34 @@ public class CityManagerActivity extends Activity {
             return Collections.emptyList();
         } finally {
             future.cancel(true);
+        }
+    }
+
+    @RequiresApi(33)
+    private static final class Api33Geocoder {
+        static List<Address> getFromLocationName(
+                Geocoder geocoder, String query, int maxResults, long timeoutMs) {
+            CountDownLatch latch = new CountDownLatch(1);
+            AtomicReference<List<Address>> ref = new AtomicReference<>(Collections.emptyList());
+            try {
+                geocoder.getFromLocationName(query, maxResults, new Geocoder.GeocodeListener() {
+                    @Override
+                    public void onGeocode(List<Address> addresses) {
+                        if (addresses != null) ref.set(addresses);
+                        latch.countDown();
+                    }
+
+                    @Override
+                    public void onError(String errorMessage) {
+                        latch.countDown();
+                    }
+                });
+                latch.await(timeoutMs, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (Exception ignored) {
+            }
+            return ref.get();
         }
     }
 
@@ -778,14 +791,14 @@ public class CityManagerActivity extends Activity {
                     dp(18)));
 
             String primary = LocationNaming.cityName(address, query);
-            TextView name = makeText(primary, 20f, COLOR_PRIMARY_TEXT, false);
+            TextView name = makeRawText(primary, 20f, COLOR_PRIMARY_TEXT, false);
             name.setSingleLine(true);
             name.setEllipsize(TextUtils.TruncateAt.END);
             row.addView(name);
 
             String secondary = LocationNaming.regionLabel(address, primary);
             if (!secondary.isEmpty()) {
-                TextView detail = makeText(secondary, 14f, Color.rgb(174, 184, 198), false);
+                TextView detail = makeRawText(secondary, 14f, Color.rgb(174, 184, 198), false);
                 detail.setPadding(0, dp(4), 0, 0);
                 detail.setMaxLines(2);
                 detail.setEllipsize(TextUtils.TruncateAt.END);
@@ -831,7 +844,7 @@ public class CityManagerActivity extends Activity {
 
         final int helperColor = Color.rgb(154, 169, 188);
         final int errorColor = Color.rgb(255, 132, 132);
-        final String helperText = "Decimal degrees  •  lat −90…90  •  lon −180…180";
+        final String helperText = UiTranslations.text(this, "Decimal degrees  •  lat −90…90  •  lon −180…180");
 
         LinearLayout form = new LinearLayout(this);
         form.setOrientation(LinearLayout.VERTICAL);
@@ -947,7 +960,7 @@ public class CityManagerActivity extends Activity {
         longitudeLp.topMargin = dp(6);
         longitudeColumn.addView(longitude, longitudeLp);
 
-        TextView coordinateHelp = makeText(helperText, 12f, helperColor, false);
+        TextView coordinateHelp = makeRawText(helperText, 12f, helperColor, false);
         coordinateHelp.setPadding(dp(2), dp(10), dp(2), 0);
         coordinateHelp.setContentDescription(helperText);
         card.addView(coordinateHelp, new LinearLayout.LayoutParams(
@@ -1048,9 +1061,10 @@ public class CityManagerActivity extends Activity {
                 boolean latitudeValid = lat != null && lat >= -90.0 && lat <= 90.0;
                 boolean longitudeValid = lon != null && lon >= -180.0 && lon <= 180.0;
                 if (!latitudeValid || !longitudeValid) {
-                    if (!latitudeValid) latitude.setError("Enter −90 to 90");
-                    if (!longitudeValid) longitude.setError("Enter −180 to 180");
-                    String error = "Check the highlighted coordinate and use decimal degrees.";
+                    if (!latitudeValid) latitude.setError(UiTranslations.text(this, "Enter −90 to 90"));
+                    if (!longitudeValid) longitude.setError(UiTranslations.text(this, "Enter −180 to 180"));
+                    String error = UiTranslations.text(this,
+                            "Check the highlighted coordinate and use decimal degrees.");
                     coordinateHelp.setText(error);
                     coordinateHelp.setTextColor(errorColor);
                     coordinateHelp.setContentDescription(error);
@@ -1109,6 +1123,7 @@ public class CityManagerActivity extends Activity {
                     renderLocations();
                 });
         if (dialog != null) {
+            ActivityChrome.trackDialog(this, dialog);
             activeDialog = dialog;
             dialog.setOnDismissListener(d -> {
                 if (activeDialog == dialog) {
@@ -1125,6 +1140,7 @@ public class CityManagerActivity extends Activity {
         if (activeDialog != null && activeDialog.isShowing()) {
             activeDialog.dismiss();
         }
+        ActivityChrome.trackDialog(this, dialog);
         activeDialog = dialog;
         dialog.setOnDismissListener(d -> {
             if (activeDialog == dialog) {
@@ -1205,8 +1221,12 @@ public class CityManagerActivity extends Activity {
     }
 
     private TextView makeText(String value, float sizeSp, int color, boolean bold) {
+        return makeRawText(UiTranslations.text(this, value), sizeSp, color, bold);
+    }
+
+    private TextView makeRawText(String value, float sizeSp, int color, boolean bold) {
         TextView text = new TextView(this);
-        text.setText(UiTranslations.text(this, value));
+        text.setText(value == null ? "" : value);
         text.setTextSize(sizeSp);
         text.setTextColor(color);
         text.setTypeface(Typeface.create("sans-serif", bold ? Typeface.BOLD : Typeface.NORMAL));
@@ -1838,9 +1858,8 @@ public class CityManagerActivity extends Activity {
             if (existing.id.equals(incoming.id)) {
                 return i;
             }
-            if (existing.isDevice && incoming.isDevice) {
-                return i;
-            }
+            if (existing.isDevice != incoming.isDevice) continue;
+            if (incoming.isDevice) return i;
             double latDiff = Math.abs(existing.lat - incoming.lat);
             double lonDiff = Math.abs(existing.lon - incoming.lon);
             if (latDiff <= COORD_EPSILON && lonDiff <= COORD_EPSILON) {
@@ -2067,7 +2086,7 @@ public class CityManagerActivity extends Activity {
             nameRow.setGravity(Gravity.CENTER_VERTICAL);
             top.addView(nameRow, new LinearLayout.LayoutParams(0, dp(46), 1f));
 
-            TextView name = makeText(location.name, 23f, COLOR_PRIMARY_TEXT, false);
+            TextView name = makeRawText(location.name, 23f, COLOR_PRIMARY_TEXT, false);
             name.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
             name.setSingleLine(true);
             name.setEllipsize(TextUtils.TruncateAt.END);
@@ -2085,7 +2104,7 @@ public class CityManagerActivity extends Activity {
                 nameRow.addView(pin, pinLp);
             }
 
-            TextView temp = makeText(displayTemperature(location), 29f, COLOR_PRIMARY_TEXT, false);
+            TextView temp = makeRawText(displayTemperature(location), 29f, COLOR_PRIMARY_TEXT, false);
             temp.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
             temp.setGravity(Gravity.END | Gravity.TOP);
             temp.setSingleLine(true);
@@ -2123,14 +2142,13 @@ public class CityManagerActivity extends Activity {
             } else {
                 statusLabel = UiTranslations.text(CityManagerActivity.this, "Cached");
             }
-            TextView cached = makeText("", 13f, COLOR_SECONDARY_TEXT, false);
-            cached.setText(statusLabel);
+            TextView cached = makeRawText(statusLabel, 13f, COLOR_SECONDARY_TEXT, false);
             cached.setSingleLine(true);
             bottom.addView(cached, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT));
 
-            TextView condition = makeText(
+            TextView condition = makeRawText(
                     hasCachedWeather ? location.cachedCondition : "",
                     13f,
                     COLOR_SECONDARY_TEXT,
@@ -2199,7 +2217,7 @@ public class CityManagerActivity extends Activity {
         if (!location.cachedCondition.isEmpty()) {
             text.append(", ").append(location.cachedCondition);
         }
-        text.append(". Double tap to select.");
+        text.append(". ").append(UiTranslations.text(this, "Double tap to select."));
         return text.toString();
     }
 

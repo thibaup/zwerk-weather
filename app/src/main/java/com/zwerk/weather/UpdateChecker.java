@@ -15,6 +15,7 @@ import java.io.BufferedReader;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
+import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
@@ -194,15 +195,47 @@ final class UpdateChecker {
         return normalized.trim();
     }
 
-    private static boolean isAllowedUpdateUrl(String rawUrl) {
-        if (rawUrl == null || rawUrl.trim().isEmpty()) return false;
+    static boolean isSafeWebUrl(String rawUrl, boolean allowHttp) {
+        if (rawUrl == null) return false;
+        String trimmed = rawUrl.trim();
+        if (trimmed.isEmpty() || trimmed.indexOf('\\') >= 0) return false;
+        for (int i = 0; i < trimmed.length(); i++) {
+            char c = trimmed.charAt(i);
+            if (Character.isWhitespace(c) || c < 0x20) return false;
+        }
         try {
-            Uri uri = Uri.parse(rawUrl.trim());
-            if (!"https".equalsIgnoreCase(uri.getScheme())) return false;
+            URI uri = new URI(trimmed);
+            if (uri.isOpaque()) return false;
+            String scheme = uri.getScheme();
+            if (scheme == null) return false;
+            boolean isHttps = "https".equalsIgnoreCase(scheme);
+            boolean isHttp = allowHttp && "http".equalsIgnoreCase(scheme);
+            if (!isHttps && !isHttp) return false;
+            if (uri.getUserInfo() != null) return false;
             String host = uri.getHost();
             if (host == null || host.trim().isEmpty()) return false;
+            int port = uri.getPort();
+            return port == -1 || (isHttps && port == 443) || (isHttp && port == 80);
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private static boolean isAllowedUpdateUrl(String rawUrl) {
+        if (!isSafeWebUrl(rawUrl, false)) return false;
+        try {
+            URI uri = new URI(rawUrl.trim());
+            String host = uri.getHost();
+            if (host == null) return false;
             String lower = host.toLowerCase(Locale.ROOT);
-            return "github.com".equals(lower) || lower.endsWith(".githubusercontent.com");
+            String path = uri.getPath();
+            if (path == null || path.contains("..")) return false;
+            if ("github.com".equals(lower)) {
+                return path.startsWith("/thibaup/zwerk-weather/");
+            }
+            return ("objects.githubusercontent.com".equals(lower)
+                    || "release-assets.githubusercontent.com".equals(lower))
+                    && path.length() > 1;
         } catch (Exception ignored) {
             return false;
         }

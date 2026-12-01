@@ -50,7 +50,7 @@ final class WeatherTimeFormat {
     static String clock(Context context, String clock) {
         try {
             LocalTime time = LocalTime.parse(clock, DateTimeFormatter.ofPattern("HH:mm",
-                    Locale.getDefault()));
+                    Locale.ROOT));
             return time.format(formatter(context, time.getMinute() == 0));
         } catch (Exception ignored) {
             return clock;

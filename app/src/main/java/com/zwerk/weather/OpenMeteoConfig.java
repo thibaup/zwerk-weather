@@ -6,6 +6,7 @@ import android.content.SharedPreferences;
 final class OpenMeteoConfig {
     static final String GOOGLE = "google";
     static final String OPEN_METEO = "open_meteo";
+    static final String OPEN_WEATHER = "open_weather";
     static final String PREF_PROVIDER = "weather_provider";
     static final String PREF_PRECIPITATION_PROVIDER = "precipitation_provider";
     static final String PREF_MODEL = "open_meteo_model";
@@ -14,7 +15,6 @@ final class OpenMeteoConfig {
     private static final String PREF_GLOBAL_DEFAULT_RESTORED =
             "weather_provider_global_default_restored_v2";
     private static final String PREFS = "WEATHER_UI";
-    private static final String KEY_FILE = "open_meteo_customer_key";
 
     static final String[] MODEL_IDS = {
             "auto", "ecmwf_ifs", "dwd_icon_seamless", "ncep_gfs_seamless",
@@ -28,6 +28,13 @@ final class OpenMeteoConfig {
 
     private OpenMeteoConfig() { }
 
+    static String normalizeProvider(String raw, String fallback) {
+        if (OPEN_METEO.equals(raw)) return OPEN_METEO;
+        if (OPEN_WEATHER.equals(raw)) return OPEN_WEATHER;
+        if (GOOGLE.equals(raw)) return GOOGLE;
+        return fallback;
+    }
+
     static String provider(Context context) {
         SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         // Retire the temporary Open-Meteo migration; Rain has its own provider preference.
@@ -39,17 +46,24 @@ final class OpenMeteoConfig {
                     .remove(PREF_PROVIDER_DEFAULT_MIGRATED)
                     .apply();
         }
-        return OPEN_METEO.equals(prefs.getString(PREF_PROVIDER, GOOGLE))
-                ? OPEN_METEO : GOOGLE;
+        return normalizeProvider(prefs.getString(PREF_PROVIDER, GOOGLE), GOOGLE);
+    }
+
+    static boolean isGoogle(Context context) {
+        return GOOGLE.equals(provider(context));
     }
 
     static boolean isOpenMeteo(Context context) {
         return OPEN_METEO.equals(provider(context));
     }
 
+    static boolean isOpenWeather(Context context) {
+        return OPEN_WEATHER.equals(provider(context));
+    }
+
     static void setProvider(Context context, String provider) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                .putString(PREF_PROVIDER, OPEN_METEO.equals(provider) ? OPEN_METEO : GOOGLE)
+                .putString(PREF_PROVIDER, normalizeProvider(provider, GOOGLE))
                 .putBoolean(PREF_GLOBAL_DEFAULT_RESTORED, true)
                 .remove(PREF_PROVIDER_DEFAULT_MIGRATED)
                 .apply();
@@ -57,19 +71,31 @@ final class OpenMeteoConfig {
 
     static String precipitationProvider(Context context) {
         SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        return OPEN_METEO.equals(prefs.getString(PREF_PRECIPITATION_PROVIDER, OPEN_METEO))
-                ? OPEN_METEO : GOOGLE;
+        return normalizeProvider(prefs.getString(PREF_PRECIPITATION_PROVIDER, OPEN_METEO), OPEN_METEO);
+    }
+
+    static boolean isPrecipitationGoogle(Context context) {
+        return GOOGLE.equals(precipitationProvider(context));
     }
 
     static boolean isPrecipitationOpenMeteo(Context context) {
         return OPEN_METEO.equals(precipitationProvider(context));
     }
 
+    static boolean isPrecipitationOpenWeather(Context context) {
+        return OPEN_WEATHER.equals(precipitationProvider(context));
+    }
+
     static void setPrecipitationProvider(Context context, String provider) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                .putString(PREF_PRECIPITATION_PROVIDER,
-                        OPEN_METEO.equals(provider) ? OPEN_METEO : GOOGLE)
+                .putString(PREF_PRECIPITATION_PROVIDER, normalizeProvider(provider, OPEN_METEO))
                 .apply();
+    }
+
+    static String providerLabel(String provider) {
+        if (OPEN_METEO.equals(provider)) return "Open-Meteo";
+        if (OPEN_WEATHER.equals(provider)) return "OpenWeather 4.0";
+        return "Google Weather";
     }
 
     static String model(Context context) {
@@ -98,10 +124,12 @@ final class OpenMeteoConfig {
     }
 
     static String cacheScope(Context context) {
+        if (isOpenWeather(context)) return OPEN_WEATHER;
         return isOpenMeteo(context) ? OPEN_METEO + ":" + model(context) : GOOGLE;
     }
 
     static String precipitationCacheScope(Context context) {
+        if (isPrecipitationOpenWeather(context)) return OPEN_WEATHER;
         if (!isPrecipitationOpenMeteo(context)) return GOOGLE;
         String chosen = model(context);
         // The Rain default can change independently of the general forecast.
@@ -110,19 +138,14 @@ final class OpenMeteoConfig {
     }
 
     static String readCustomerKey(Context context) {
-        return ApiKeyStore.read(context, KEY_FILE);
+        return ApiKeyPool.activeKeyValue(context, ApiKeyPool.Provider.OPEN_METEO);
     }
 
     static boolean hasCustomerKey(Context context) {
         return !readCustomerKey(context).isEmpty();
     }
 
-    static void writeCustomerKey(Context context, String key) {
-        String value = key == null ? "" : key.trim();
-        if (value.isEmpty()) {
-            ApiKeyStore.delete(context, KEY_FILE);
-        } else {
-            ApiKeyStore.write(context, KEY_FILE, value);
-        }
+    static void writeCustomerKey(Context context, String key) throws java.io.IOException {
+        ApiKeyPool.replaceSingleKey(context, ApiKeyPool.Provider.OPEN_METEO, key);
     }
 }

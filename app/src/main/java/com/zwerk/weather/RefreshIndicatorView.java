@@ -27,6 +27,7 @@ final class RefreshIndicatorView extends View {
     private int bottomColor = Color.argb(128, 72, 118, 174);
     private int accentColor = ACCENT_BLUE;
     private long refreshStarted;
+    private final AnimationPace.FrameScheduler spinnerScheduler = new AnimationPace.FrameScheduler(this);
 
     RefreshIndicatorView(Context context) {
         super(context);
@@ -100,8 +101,9 @@ final class RefreshIndicatorView extends View {
             setTranslationY(0f);
             setContentDescription(UiTranslations.text(getContext(), "Refreshing weather"));
             invalidate();
-            postInvalidateOnAnimation();
+            spinnerScheduler.schedule(AnimationPace.frameIntervalMs(getContext()));
         } else {
+            spinnerScheduler.cancel();
             settle();
         }
     }
@@ -110,6 +112,7 @@ final class RefreshIndicatorView extends View {
         refreshing = false;
         releaseReady = false;
         pullFraction = 0f;
+        spinnerScheduler.cancel();
         setContentDescription(UiTranslations.text(getContext(), "Pull to refresh"));
         settle();
     }
@@ -156,11 +159,18 @@ final class RefreshIndicatorView extends View {
         paint.setStyle(Paint.Style.STROKE);
 
         if (refreshing) {
-            float start = ((SystemClock.uptimeMillis() - refreshStarted) % 900L) / 900f * 360f - 90f;
+            long intervalMs = AnimationPace.frameIntervalMs(getContext());
+            long visualNow = AnimationPace.quantizedUptimeMs(SystemClock.uptimeMillis(), intervalMs);
+            float start = ((visualNow - refreshStarted) % 900L) / 900f * 360f - 90f;
             spinnerBounds.set(cx - dp(7), cy - dp(7), cx + dp(7), cy + dp(7));
             canvas.drawArc(spinnerBounds, start, 250f, false, paint);
-            postInvalidateOnAnimation();
+            if (isAttachedToWindow()) {
+                spinnerScheduler.schedule(intervalMs);
+            } else {
+                spinnerScheduler.cancel();
+            }
         } else {
+            spinnerScheduler.cancel();
             float rotation = Math.min(1f, pullFraction) * 180f;
             int save = canvas.save();
             canvas.rotate(rotation, cx, cy);
@@ -195,6 +205,12 @@ final class RefreshIndicatorView extends View {
 
     private static final int WHITE = Color.WHITE;
     private static final int ACCENT_BLUE = Color.rgb(176, 226, 255);
+
+    @Override
+    protected void onDetachedFromWindow() {
+        spinnerScheduler.cancel();
+        super.onDetachedFromWindow();
+    }
 
     private int dp(float value) {
         return Math.round(value * getResources().getDisplayMetrics().density);

@@ -41,10 +41,12 @@ public final class CombinedForecastWidgetDataTest {
         check(CombinedForecastData.clampWidgetDays(4) == 4, "4 days preserved");
         check(CombinedForecastData.clampWidgetDays(7) == 7, "7 days preserved");
         check(CombinedForecastData.clampWidgetDays(10) == 7, "maximum widget day count is 7");
+        check(CombinedForecastData.PRECIP_STYLE_LINE.equals(
+                CombinedForecastData.normalizePrecipitationStyle(null)), "null style defaults to line");
+        check(CombinedForecastData.PRECIP_STYLE_LINE.equals(
+                CombinedForecastData.normalizePrecipitationStyle("bars")), "unknown style defaults to line");
         check(CombinedForecastData.PRECIP_STYLE_COLUMNS.equals(
-                CombinedForecastData.normalizePrecipitationStyle(null)), "null style defaults to columns");
-        check(CombinedForecastData.PRECIP_STYLE_COLUMNS.equals(
-                CombinedForecastData.normalizePrecipitationStyle("bars")), "unknown style defaults to columns");
+                CombinedForecastData.normalizePrecipitationStyle("COLUMNS")), "columns style normalized case-insensitively");
         check(CombinedForecastData.PRECIP_STYLE_LINE.equals(
                 CombinedForecastData.normalizePrecipitationStyle("LINE")), "line style normalized case-insensitively");
 

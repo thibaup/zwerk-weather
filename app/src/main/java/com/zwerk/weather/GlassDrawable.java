@@ -12,12 +12,23 @@ import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
 
 final class GlassDrawable extends Drawable {
+    static final int DAY_CARD_TOP = 0x56336499;
+    static final int DAY_CARD_BOTTOM = 0x30254B74;
+    static final int DAY_TILE_TOP = 0x4A37699B;
+    static final int DAY_TILE_BOTTOM = 0x2A254D77;
+    static final int NIGHT_CARD_TOP = 0x660E1E3C;
+    static final int NIGHT_CARD_BOTTOM = 0x3A050D20;
+    static final int NIGHT_TILE_TOP = 0x5A102242;
+    static final int NIGHT_TILE_BOTTOM = 0x30071024;
+
     private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint edgePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF rect = new RectF();
     private final float radius;
     private final float strokeWidth;
     private final boolean tile;
+    private boolean fixedColors;
+    private boolean overviewCard;
     private int topColor;
     private int bottomColor;
     private int edgeColor;
@@ -38,6 +49,14 @@ final class GlassDrawable extends Drawable {
         return tile;
     }
 
+    void markOverviewCard() {
+        overviewCard = true;
+    }
+
+    boolean isOverviewCard() {
+        return overviewCard;
+    }
+
     void setTransparency(int value) {
         int next = Math.max(0, Math.min(100, value));
         if (transparency == next) return;
@@ -52,6 +71,15 @@ final class GlassDrawable extends Drawable {
         fillOpacityBoost = next;
         rebuildShader();
         invalidateSelf();
+    }
+
+    boolean hasFixedColors() {
+        return fixedColors;
+    }
+
+    void setFixedColors(int topColor, int bottomColor, int edgeColor) {
+        fixedColors = true;
+        setColors(topColor, bottomColor, edgeColor);
     }
 
     void setColors(int topColor, int bottomColor, int edgeColor) {
@@ -88,7 +116,7 @@ final class GlassDrawable extends Drawable {
                 Shader.TileMode.CLAMP));
         edgePaint.setShader(null);
         int edgeAlpha = Math.round(alpha * Math.min(1f,
-                (100 - transparency) / (float) (100 - WeatherPreferences.DEFAULT_TILE_TRANSPARENCY)));
+                (100 - transparency) / (float) (100 - WeatherPreferences.TILE_PALETTE_TRANSPARENCY)));
         edgePaint.setColor(multiplyAlpha(edgeColor, edgeAlpha, 0));
     }
 

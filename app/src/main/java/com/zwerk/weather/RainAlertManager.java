@@ -24,6 +24,7 @@ import java.time.Instant;
 
 import com.zwerk.weather.PrecipitationForecast.RainEpisode;
 import java.util.Locale;
+import java.util.Map;
 
 public final class RainAlertManager {
     private static final String UI_PREFS = "WEATHER_UI";
@@ -37,6 +38,7 @@ public final class RainAlertManager {
     private static final long ALERT_WINDOW_MILLIS = 30L * 60L * 1000L;
     private static final long EPISODE_MATCH_TOLERANCE_MILLIS = 20L * 60L * 1000L;
     private static final long ALERT_COOLDOWN_MILLIS = 60L * 60L * 1000L;
+    private static final long STATE_RETENTION_MILLIS = 24L * 60L * 60L * 1000L;
     private static final String CHANNEL_ID = "rain_alerts";
     private static final int NOTIFICATION_ID = 0x5241494E;
     private static final Object ALERT_LOCK = new Object();
@@ -93,29 +95,30 @@ public final class RainAlertManager {
         String source = OpenMeteoConfig.precipitationCacheScope(app);
         String language = AppLocaleManager.activeLocale(AppLocaleManager.wrap(app)).toLanguageTag();
         try {
+            boolean google = OpenMeteoConfig.GOOGLE.equals(source);
+            boolean openWeather = OpenMeteoConfig.OPEN_WEATHER.equals(source);
+            boolean useFallback = google && !GoogleWeatherQuota.hasAnyAvailableGoogleKey(
+                    app, ApiRequestBudgetManager.Category.WEATHER);
+            boolean owmFallback = openWeather && !hasAvailableOpenWeatherKey(app);
             MinuteCacheStore.Snapshot cached = MinuteCacheStore.readFresh(
                     app, location.lat, location.lon, language, source, PERIOD_MILLIS);
             JSONObject response;
-            if (cached != null && cached.response != null) {
+            if (cached != null && cached.response != null
+                    && (!google || !cached.response.has("_openMeteo") || useFallback)
+                    && (!openWeather || !cached.response.has("_openMeteo") || owmFallback)) {
                 response = cached.response;
             } else {
-                long startedAt = System.currentTimeMillis();
-                if (OpenMeteoConfig.GOOGLE.equals(source)) {
-                    String key = readApiKey(app);
-                    if (key.isEmpty()) return;
-                    response = PrecipitationForecast.loadGoogle("", location.lat, location.lon,
-                            Instant.now(), Duration.ofMillis(ALERT_WINDOW_MILLIS), address -> {
-                                if (!scopeCurrent(app, source, location)) throw new InterruptedException();
-                                return BackgroundWeatherRequest.request(
-                                        app, address, DiagnosticLog.Area.PRECIPITATION, key);
-                            });
-                } else {
-                    response = OpenMeteoForecastClient.loadMinute(app, location.lat, location.lon,
-                            OpenMeteoConfig.model(app), OpenMeteoConfig.readCustomerKey(app));
-                }
-                if (scopeCurrent(app, source, location) && response != null) {
-                    MinuteCacheStore.write(
-                            app, location.lat, location.lon, language, source, startedAt, response);
+                Instant startedAt = Instant.now();
+                response = loadMinuteForecast(app, source, location, useFallback || owmFallback, startedAt, language);
+                if (response != null && scopeCurrent(app, source, location)) {
+                    Instant endOfSharedWindow = startedAt.plus(Duration.ofHours(6));
+                    if (response.has("_openMeteo")
+                            || response.has(OpenWeatherClient.META_KEY)
+                            || !PrecipitationForecast.continuousCoverageEnd(
+                            response, startedAt, endOfSharedWindow).isBefore(endOfSharedWindow)) {
+                        MinuteCacheStore.write(app, location.lat, location.lon, language,
+                                source, startedAt.toEpochMilli(), response);
+                    }
                 }
             }
             if (scopeCurrent(app, source, location)) {
@@ -124,6 +127,44 @@ public final class RainAlertManager {
         } catch (Exception ignored) {
             // A failed or superseded refresh should never produce a notification.
         }
+    }
+
+    private static JSONObject loadMinuteForecast(Context app, String source, LocationTarget location,
+            boolean useFallback, Instant startedAt, String language) throws Exception {
+        if (OpenMeteoConfig.OPEN_WEATHER.equals(source) && !useFallback) {
+            try {
+                return OpenWeatherClient.loadMinute(app, location.lat, location.lon, language);
+            } catch (GoogleWeatherQuota.LimitException limited) {
+                // Fall back to Open-Meteo when all saved OpenWeather keys hit quota.
+            }
+        }
+        if (OpenMeteoConfig.GOOGLE.equals(source) && !useFallback) {
+            if (!ApiKeyPool.hasKeys(app, ApiKeyPool.Provider.GOOGLE)) return null;
+            try {
+                return PrecipitationForecast.loadGoogle("", location.lat, location.lon,
+                        startedAt, Duration.ofMillis(ALERT_WINDOW_MILLIS), address -> {
+                            if (!scopeCurrent(app, source, location)) throw new InterruptedException();
+                            return BackgroundWeatherRequest.request(
+                                    app, address, DiagnosticLog.Area.PRECIPITATION);
+                        });
+            } catch (GoogleWeatherQuota.LimitException limited) {
+                // Fall through to the model forecast while Google is limited.
+            }
+        }
+        if (!scopeCurrent(app, source, location)) throw new InterruptedException();
+        return OpenMeteoForecastClient.loadMinute(app, location.lat, location.lon,
+                OpenMeteoConfig.model(app), OpenMeteoConfig.readCustomerKey(app));
+    }
+
+    private static boolean hasAvailableOpenWeatherKey(Context context) {
+        for (ApiKeyPool.KeyEntry entry : ApiKeyPool.orderedCandidates(
+                context, ApiKeyPool.Provider.OPEN_WEATHER)) {
+            if (!GoogleWeatherQuota.isServerCoolingDownAnyProvider(context, "owm", entry.value)
+                    && OpenWeatherRequestBudgetManager.hasCapacityForKey(context, entry.value)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean scopeCurrent(Context context, String source, LocationTarget requested) {
@@ -171,8 +212,27 @@ public final class RainAlertManager {
                 return false;
             }
 
-            state.edit()
-                    .putLong("last_at_" + locationKey, nowMillis)
+            SharedPreferences.Editor editor = state.edit();
+            long cutoffMillis = nowMillis - STATE_RETENTION_MILLIS;
+            Map<String, ?> entries = state.getAll();
+            for (Map.Entry<String, ?> entry : entries.entrySet()) {
+                String prefKey = entry.getKey();
+                if (prefKey == null) continue;
+                String suffix = null;
+                if (prefKey.startsWith("last_at_")) {
+                    suffix = prefKey.substring("last_at_".length());
+                } else if (prefKey.startsWith("last_start_")) {
+                    suffix = prefKey.substring("last_start_".length());
+                } else if (prefKey.startsWith("last_end_")) {
+                    suffix = prefKey.substring("last_end_".length());
+                }
+                if (suffix == null || suffix.equals(locationKey)) continue;
+                long recordedAt = state.getLong("last_at_" + suffix, 0L);
+                if (recordedAt <= 0L || recordedAt < cutoffMillis || recordedAt > nowMillis + ALERT_WINDOW_MILLIS) {
+                    editor.remove(prefKey);
+                }
+            }
+            editor.putLong("last_at_" + locationKey, nowMillis)
                     .putLong("last_start_" + locationKey, startMillis)
                     .putLong("last_end_" + locationKey, endMillis)
                     .apply();
@@ -294,7 +354,7 @@ public final class RainAlertManager {
     }
 
     static String readApiKey(Context context) {
-        return ApiKeyStore.read(context, API_KEY_FILE);
+        return ApiKeyPool.activeKeyValue(context, ApiKeyPool.Provider.GOOGLE);
     }
 
     static void applyAndroidApiKeyRestrictionHeaders(

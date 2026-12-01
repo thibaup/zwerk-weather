@@ -56,6 +56,10 @@ final class TileRequestScheduler {
         }
     }
 
+    void finish(String key) {
+        synchronized (lock) { outstanding.remove(key); }
+    }
+
     /** Returns cancelled URLs so their owner's pending/callback records can be discarded too. */
     ArrayList<String> setDemand(Map<String, Integer> next) {
         synchronized (lock) {

@@ -31,9 +31,11 @@ public final class ApiUsageLimitsActivity extends Activity {
     private static final String PRICING_URL =
             "https://developers.google.com/maps/billing-and-pricing/pricing";
     private static final String OPEN_METEO_LIMITS_URL = "https://open-meteo.com/en/terms";
+    private static final String OPENWEATHER_PRICING_URL = "https://openweathermap.org/price";
     private static final int PRIMARY = Color.rgb(246, 249, 253);
     private static final int SECONDARY = Color.rgb(190, 207, 226);
     private static final int ACCENT = Color.rgb(143, 207, 255);
+    private ScrollView contentScroll;
 
     @Override
     protected void attachBaseContext(Context newBase) {
@@ -47,21 +49,20 @@ public final class ApiUsageLimitsActivity extends Activity {
         buildUi();
     }
 
+    @Override
+    protected void onDestroy() {
+        ActivityChrome.dismissTrackedDialogs(this);
+        super.onDestroy();
+    }
+
     private void configureWindow() {
-        Window window = getWindow();
-        window.setStatusBarColor(Color.TRANSPARENT);
-        window.setNavigationBarColor(Color.rgb(5, 16, 31));
-        if (Build.VERSION.SDK_INT >= 30) {
-            window.setDecorFitsSystemWindows(false);
-            WindowInsetsController controller = window.getDecorView().getWindowInsetsController();
-            if (controller != null) controller.setSystemBarsAppearance(0,
-                    WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                            | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
-        }
+        ActivityChrome.configureEdgeToEdge(getWindow(), Color.rgb(5, 16, 31), false);
     }
 
     private void buildUi() {
+        int savedScrollY = contentScroll == null ? 0 : contentScroll.getScrollY();
         ScrollView scroll = new ScrollView(this);
+        contentScroll = scroll;
         scroll.setFillViewport(true);
         scroll.setVerticalScrollBarEnabled(false);
         GradientDrawable pageBackground = new GradientDrawable(
@@ -116,6 +117,12 @@ public final class ApiUsageLimitsActivity extends Activity {
             addCategory(page, category);
         }
 
+        addHeading(page, "OPENWEATHER ONE CALL 4.0");
+        addOpenWeatherUsage(page);
+        Button openWeatherPricing = button("OpenWeather pricing ↗");
+        openWeatherPricing.setOnClickListener(v -> openExternalUrl(OPENWEATHER_PRICING_URL));
+        page.addView(openWeatherPricing, new LinearLayout.LayoutParams(-1, dp(50)));
+
         addHeading(page, "OPEN-METEO");
         addOpenMeteoUsage(page);
         TextView openMeteoNote = text(
@@ -163,6 +170,9 @@ public final class ApiUsageLimitsActivity extends Activity {
             return insets;
         });
         scroll.requestApplyInsets();
+        if (savedScrollY > 0) {
+            scroll.post(() -> scroll.scrollTo(0, savedScrollY));
+        }
     }
 
     private void addProfile(LinearLayout page, String title, String subtitle, String profile) {
@@ -216,8 +226,139 @@ public final class ApiUsageLimitsActivity extends Activity {
         counters.setLineSpacing(dp(5), 1f);
         counters.setPadding(0, dp(11), 0, 0);
         card.addView(counters);
+        java.util.List<ApiKeyPool.KeyEntry> googleKeys =
+                ApiKeyPool.list(this, ApiKeyPool.Provider.GOOGLE);
+        if (googleKeys.size() > 1) {
+            StringBuilder perKey = new StringBuilder();
+            for (ApiKeyPool.KeyEntry entry : googleKeys) {
+                ApiRequestBudgetManager.Usage keyUsage =
+                        ApiRequestBudgetManager.usageForKey(this, category, entry.value);
+                if (perKey.length() > 0) perKey.append('\n');
+                perKey.append(entry.label).append(" (").append(entry.maskedTail()).append("): ")
+                        .append(String.format(Locale.getDefault(), "%,d / %s today",
+                                keyUsage.today, dailyLimitLabel(usage.limits.daily)));
+            }
+            TextView keyView = text(perKey.toString(), 12f, SECONDARY);
+            keyView.setPadding(0, dp(8), 0, 0);
+            card.addView(keyView);
+        }
         card.setOnClickListener(v -> editLimits(category, usage.limits));
         page.addView(card, cardParams());
+    }
+
+    private void addOpenWeatherUsage(LinearLayout page) {
+        OpenWeatherRequestBudgetManager.Usage usage = OpenWeatherRequestBudgetManager.usage(this);
+        LinearLayout card = card(false);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(16), dp(14), dp(16), dp(14));
+
+        LinearLayout top = new LinearLayout(this);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout labels = new LinearLayout(this);
+        labels.setOrientation(LinearLayout.VERTICAL);
+        labels.addView(text("OpenWeather requests", 18f, PRIMARY));
+        TextView description = text("Per-key daily & monthly local caps (UTC)", 12.5f, SECONDARY);
+        description.setPadding(0, dp(2), 0, 0);
+        labels.addView(description);
+        top.addView(labels, new LinearLayout.LayoutParams(0, -2, 1f));
+        TextView edit = text("Edit  ›", 14f, ACCENT);
+        edit.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
+        top.addView(edit, new LinearLayout.LayoutParams(dp(70), dp(40)));
+        card.addView(top);
+
+        String today = String.format(Locale.getDefault(),
+                UiTranslations.text(this, "Today  %,d / %s"),
+                usage.today, dailyLimitLabel(usage.dailyLimit));
+        String month = String.format(Locale.getDefault(),
+                UiTranslations.text(this, "This month  %,d / %s"),
+                usage.month, formatLimitLabel(usage.monthlyLimit));
+        TextView counters = text(today + "\n" + month, 14f, PRIMARY);
+        counters.setLineSpacing(dp(5), 1f);
+        counters.setPadding(0, dp(11), 0, 0);
+        card.addView(counters);
+
+        java.util.List<ApiKeyPool.KeyEntry> keys =
+                ApiKeyPool.list(this, ApiKeyPool.Provider.OPEN_WEATHER);
+        if (!keys.isEmpty()) {
+            StringBuilder perKey = new StringBuilder();
+            for (ApiKeyPool.KeyEntry entry : keys) {
+                OpenWeatherRequestBudgetManager.Usage keyUsage =
+                        OpenWeatherRequestBudgetManager.usageForKey(this, entry.value);
+                if (perKey.length() > 0) perKey.append('\n');
+                perKey.append(entry.label).append(" (").append(entry.maskedTail()).append("): ")
+                        .append(String.format(Locale.getDefault(), "%,d / %s today",
+                                keyUsage.today, dailyLimitLabel(usage.dailyLimit)));
+            }
+            TextView keyView = text(perKey.toString(), 12f, SECONDARY);
+            keyView.setPadding(0, dp(8), 0, 0);
+            card.addView(keyView);
+        }
+        card.setOnClickListener(v -> editOpenWeatherLimits(usage));
+        page.addView(card, cardParams());
+    }
+
+    private void editOpenWeatherLimits(OpenWeatherRequestBudgetManager.Usage current) {
+        Dialog dialog = new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        dialog.setCancelable(true);
+        dialog.setCanceledOnTouchOutside(true);
+
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(20), dp(20), dp(20), dp(18));
+        panel.setBackground(dialogBackground());
+        TextView title = text("OpenWeather limits", 22f, PRIMARY);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        panel.addView(title);
+        TextView help = text("Per-key local caps (UTC)", 13f, SECONDARY);
+        help.setPadding(0, dp(5), 0, dp(15));
+        panel.addView(help);
+
+        panel.addView(fieldLabel("DAILY LIMIT"));
+        EditText daily = numberField("Daily limit", current.dailyLimit);
+        panel.addView(daily, new LinearLayout.LayoutParams(-1, dp(54)));
+        TextView monthLabel = fieldLabel("MONTHLY LIMIT");
+        monthLabel.setPadding(dp(3), dp(14), dp(3), dp(6));
+        panel.addView(monthLabel);
+        EditText monthly = numberField("Monthly limit", current.monthlyLimit);
+        panel.addView(monthly, new LinearLayout.LayoutParams(-1, dp(54)));
+
+        TextView error = text("Enter both limits.", 12.5f, Color.rgb(255, 190, 190));
+        error.setPadding(dp(3), dp(9), dp(3), 0);
+        error.setVisibility(View.GONE);
+        panel.addView(error);
+        LinearLayout actions = new LinearLayout(this);
+        LinearLayout.LayoutParams actionsParams = new LinearLayout.LayoutParams(-1, dp(50));
+        actionsParams.topMargin = dp(18);
+        panel.addView(actions, actionsParams);
+        Button cancel = dialogButton("Cancel", false);
+        cancel.setOnClickListener(v -> dialog.dismiss());
+        actions.addView(cancel, new LinearLayout.LayoutParams(0, -1, 1f));
+        Button save = dialogButton("Save limits", true);
+        LinearLayout.LayoutParams saveParams = new LinearLayout.LayoutParams(0, -1, 1f);
+        saveParams.leftMargin = dp(10);
+        actions.addView(save, saveParams);
+        save.setOnClickListener(v -> {
+            Integer dayValue = parsePositive(daily);
+            Integer monthValue = parsePositive(monthly);
+            if (dayValue == null || monthValue == null) {
+                error.setVisibility(View.VISIBLE);
+                return;
+            }
+            OpenWeatherRequestBudgetManager.setLimits(this, dayValue, monthValue);
+            dialog.dismiss();
+            buildUi();
+        });
+        Button noCap = dialogButton("No local cap", false);
+        LinearLayout.LayoutParams noCapParams = new LinearLayout.LayoutParams(-1, dp(46));
+        noCapParams.topMargin = dp(10);
+        panel.addView(noCap, noCapParams);
+        noCap.setOnClickListener(v -> {
+            OpenWeatherRequestBudgetManager.setLimits(this, -1, -1);
+            dialog.dismiss();
+            buildUi();
+        });
+        showLimitsDialog(dialog, panel);
     }
 
     private void addOpenMeteoUsage(LinearLayout page) {
@@ -358,8 +499,14 @@ public final class ApiUsageLimitsActivity extends Activity {
     }
 
     private void openExternalUrl(String url) {
+        if (!UpdateChecker.isSafeWebUrl(url, false)) {
+            Toast.makeText(this,
+                    UiTranslations.text(this, "Couldn’t open link."),
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
         try {
-            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url.trim())));
         } catch (Exception ignored) {
             Toast.makeText(this,
                     UiTranslations.text(this, "Couldn’t open link."),
@@ -454,6 +601,7 @@ public final class ApiUsageLimitsActivity extends Activity {
 
     private void showLimitsDialog(Dialog dialog, View content) {
         dialog.setContentView(content);
+        ActivityChrome.trackDialog(this, dialog);
         dialog.show();
         Window window = dialog.getWindow();
         if (window == null) return;
@@ -542,7 +690,9 @@ public final class ApiUsageLimitsActivity extends Activity {
                 true,
                 () -> {
                     ApiRequestBudgetManager.resetUsage(this);
+                    OpenWeatherRequestBudgetManager.resetUsage(this);
                     OpenMeteoRequestBudgetManager.resetUsage(this);
+                    GoogleWeatherQuota.clearServerLimits(this);
                     RadarUsageCounter.reset(this);
                     buildUi();
                 });

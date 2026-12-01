@@ -1,10 +1,14 @@
 package com.zwerk.weather;
 
 import android.graphics.Color;
+import android.graphics.drawable.StateListDrawable;
+import android.os.Build;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
@@ -20,6 +24,25 @@ import java.util.ArrayList;
 
 
 abstract class MinuteForecastRenderingActivity extends MinuteForecastActivity {
+    View minuteRangeIndicator;
+    TextView minuteTwoButton;
+    TextView minuteSixButton;
+    LinearLayout minuteRangeContentHost;
+    MinuteForecastState minuteRangeState;
+    ZoneId minuteRangeZone;
+
+    void clearPrecipitationModeViews() {
+        precipitationBody = null;
+        if (minuteRangeIndicator != null) minuteRangeIndicator.animate().cancel();
+        if (minuteRangeContentHost != null) minuteRangeContentHost.animate().cancel();
+        minuteRangeIndicator = null;
+        minuteTwoButton = null;
+        minuteSixButton = null;
+        minuteRangeContentHost = null;
+        minuteRangeState = null;
+        minuteRangeZone = null;
+    }
+
     void installOverviewTopLevelBoard(LinearLayout staging) {
         if (staging == null || overviewPageContent == null) return;
         while (staging.getChildCount() > 0) {
@@ -188,14 +211,14 @@ abstract class MinuteForecastRenderingActivity extends MinuteForecastActivity {
 
     @Override
     protected void rerenderPrecipitationPage() {
-        if (precipitationPageContent == null) return;
+        if (renderingAllForecastPages || precipitationPageContent == null) return;
         if (globalErrorView != null) return;
         if (this instanceof MainActivity && precipitationMode) {
             ((MainActivity) this).cancelForecastSwipe();
         }
         removePageGlassDrawables(precipitationPageContent);
         precipitationPageContent.removeAllViews();
-        precipitationBody = null;
+        clearPrecipitationModeViews();
         boolean previous = renderingAllForecastPages;
         LinearLayout previousContent = activePageContent;
         renderingAllForecastPages = true;
@@ -223,13 +246,18 @@ abstract class MinuteForecastRenderingActivity extends MinuteForecastActivity {
 
     void removePageGlassDrawables(View view) {
         if (view == null) return;
+        unregisterWeatherSurfaceTiles(view);
+        removeGlassDrawables(view);
+    }
+
+    private void removeGlassDrawables(View view) {
         if (view.getBackground() instanceof GlassDrawable) {
             glassDrawables.remove(view.getBackground());
         }
         if (view instanceof ViewGroup) {
             ViewGroup group = (ViewGroup) view;
             for (int i = 0; i < group.getChildCount(); i++) {
-                removePageGlassDrawables(group.getChildAt(i));
+                removeGlassDrawables(group.getChildAt(i));
             }
         }
     }
@@ -252,6 +280,8 @@ abstract class MinuteForecastRenderingActivity extends MinuteForecastActivity {
         TextView detail = text(
                 OpenMeteoConfig.isPrecipitationOpenMeteo(this)
                         ? "Loading Open-Meteo precipitation…"
+                        : OpenMeteoConfig.isPrecipitationOpenWeather(this)
+                        ? "Loading OpenWeather 4.0 precipitation…"
                         : "Using the returned segment timing exactly as provided by Google Weather.",
                 13,
                 false,
@@ -305,15 +335,29 @@ abstract class MinuteForecastRenderingActivity extends MinuteForecastActivity {
 
     void renderMinuteForecastReady(LinearLayout page, MinuteForecastState state) {
         ZoneId zone = minuteResponseZone(state.response);
+        minuteRangeState = state;
+        minuteRangeZone = zone;
+
+        addMinuteRangeSelector(page);
+
+        LinearLayout host = new LinearLayout(this);
+        host.setOrientation(LinearLayout.VERTICAL);
+        minuteRangeContentHost = host;
+        page.addView(host, new LinearLayout.LayoutParams(-1, -2));
+        populateMinuteRangeContent(host, state, zone);
+    }
+
+    private void populateMinuteRangeContent(
+            LinearLayout host,
+            MinuteForecastState state,
+            ZoneId zone) {
         Instant windowStart = Instant.now();
         Instant windowEnd = windowStart.plus(Duration.ofHours(minuteRangeHours));
         ArrayList<MinuteSegment> allSegments = minuteSegments(state.response, windowStart, 0);
 
-        addMinuteRangeSelector(page);
-
         if (allSegments.isEmpty()) {
             addMinuteStateCard(
-                    page,
+                    host,
                     "No minute segments available",
                     "No unelapsed minute-level precipitation segments were returned for this location.",
                     null,
@@ -325,7 +369,7 @@ abstract class MinuteForecastRenderingActivity extends MinuteForecastActivity {
         ArrayList<MinuteSegment> visible = minuteSegments(state.response, windowStart, minuteRangeHours);
         if (visible.isEmpty()) {
             addMinuteStateCard(
-                    page,
+                    host,
                     "No returned segments in this range",
                     minuteRangeHours == MINUTE_RANGE_TWO_HOURS
                             ? "No returned segments fall inside the next 2 hours. The 6h range may contain later returned coverage."
@@ -378,7 +422,7 @@ abstract class MinuteForecastRenderingActivity extends MinuteForecastActivity {
             selectedTime.setText(formatTime(selectedInstant, zone));
             selectedRate.setText(minuteRateDisplay(segment));
             selectedChance.setText(segment.probability == null ? "—" : segment.probability + "%");
-            selectedType.setText(UiTranslations.text(this, minuteTypeIntensityLabel(segment)));
+            selectedType.setText(localizedMinuteTypeIntensityLabel(this, segment));
             String detail = localizedMinuteSelectionDetail(this, segment, selectedInstant, zone);
             metricRow.setContentDescription(UiTranslations.text(this, "Selected precipitation. ") + detail);
         });
@@ -386,7 +430,7 @@ abstract class MinuteForecastRenderingActivity extends MinuteForecastActivity {
         LinearLayout.LayoutParams graphLp = new LinearLayout.LayoutParams(-1, dp(205));
         graphLp.topMargin = dp(3);
         graphBody.addView(graph, graphLp);
-        addMinutePageCard(page, graphBody, 10);
+        addMinutePageCard(host, graphBody, 12);
     }
 
     LinearLayout minuteMetricCell(String label, TextView value) {
@@ -403,25 +447,59 @@ abstract class MinuteForecastRenderingActivity extends MinuteForecastActivity {
     }
 
     void addMinuteRangeSelector(LinearLayout page) {
-        LinearLayout holder = new LinearLayout(this);
-        holder.setOrientation(LinearLayout.HORIZONTAL);
-        holder.setGravity(Gravity.CENTER);
-        holder.setPadding(dp(5), dp(4), dp(5), dp(4));
-        holder.setBackground(newGlassDrawable(dp(22), true));
+        FrameLayout segmented = new FrameLayout(this);
+        segmented.setPadding(dp(4), dp(4), dp(4), dp(4));
+        segmented.setBackground(newGlassDrawable(dp(25), true));
+        registerWeatherSurfaceTile(segmented, dp(25));
 
+        View indicator = new View(this);
+        indicator.setBackground(roundedBg(Color.argb(66, 255, 255, 255), dp(19)));
+        indicator.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        segmented.addView(indicator,
+                new FrameLayout.LayoutParams(0, dp(48), Gravity.LEFT | Gravity.CENTER_VERTICAL));
+
+        LinearLayout buttonRow = new LinearLayout(this);
         TextView two = dailyModeButton("2h", "Two hour precipitation range");
         TextView six = dailyModeButton("6h", "Six hour precipitation range");
-        updateDailyModeButton(two, minuteRangeHours == MINUTE_RANGE_TWO_HOURS, "Two hour precipitation range");
-        updateDailyModeButton(six, minuteRangeHours == MINUTE_RANGE_SIX_HOURS, "Six hour precipitation range");
+        updateForecastModeButton(two, minuteRangeHours == MINUTE_RANGE_TWO_HOURS,
+                "Two hour precipitation range");
+        updateForecastModeButton(six, minuteRangeHours == MINUTE_RANGE_SIX_HOURS,
+                "Six hour precipitation range");
         two.setOnClickListener(v -> setMinuteRangeHours(MINUTE_RANGE_TWO_HOURS));
         six.setOnClickListener(v -> setMinuteRangeHours(MINUTE_RANGE_SIX_HOURS));
-        holder.addView(two, new LinearLayout.LayoutParams(0, dp(48), 1f));
-        LinearLayout.LayoutParams sixLp = new LinearLayout.LayoutParams(0, dp(48), 1f);
-        sixLp.leftMargin = dp(4);
-        holder.addView(six, sixLp);
+        buttonRow.addView(two, new LinearLayout.LayoutParams(0, dp(48), 1f));
+        buttonRow.addView(six, new LinearLayout.LayoutParams(0, dp(48), 1f));
+        segmented.addView(buttonRow, new FrameLayout.LayoutParams(-1, dp(48)));
+
+        minuteRangeIndicator = indicator;
+        minuteTwoButton = two;
+        minuteSixButton = six;
+
+        buttonRow.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            View selected = minuteRangeHours == MINUTE_RANGE_SIX_HOURS ? six : two;
+            ViewGroup.LayoutParams params = indicator.getLayoutParams();
+            if (selected.getWidth() > 0 && params.width != selected.getWidth()) {
+                params.width = selected.getWidth();
+                indicator.setLayoutParams(params);
+            }
+            indicator.animate().cancel();
+            indicator.setTranslationX(selected.getLeft());
+        });
+
         LinearLayout.LayoutParams holderLp = new LinearLayout.LayoutParams(-1, dp(56));
         holderLp.topMargin = dp(12);
-        page.addView(holder, holderLp);
+        page.addView(segmented, holderLp);
+    }
+
+    void updateForecastModeButton(TextView button, boolean selected, String label) {
+        updateDailyModeButton(button, selected, label);
+        button.setAlpha(selected ? 1f : 0.76f);
+        StateListDrawable states = new StateListDrawable();
+        int pressed = Color.argb(selected ? 36 : 34, 255, 255, 255);
+        states.addState(new int[]{android.R.attr.state_pressed}, roundedBg(pressed, dp(19)));
+        states.addState(new int[]{android.R.attr.state_focused}, roundedBg(pressed, dp(19)));
+        states.addState(new int[]{}, roundedBg(Color.TRANSPARENT, dp(19)));
+        button.setBackground(states);
     }
 
     void setMinuteRangeHours(int hours) {
@@ -429,29 +507,68 @@ abstract class MinuteForecastRenderingActivity extends MinuteForecastActivity {
         if (minuteRangeHours == hours) return;
         minuteRangeHours = hours;
         final int scrollY = mainScroll == null ? 0 : mainScroll.getScrollY();
-        View oldBody = precipitationBody;
-        if (!animationsAllowed() || oldBody == null) {
-            renderPrecipitationContent();
+        if (minuteRangeContentHost == null || minuteRangeIndicator == null
+                || minuteTwoButton == null || minuteSixButton == null
+                || minuteRangeState == null || minuteRangeState.response == null) {
+            rerenderPrecipitationPage();
             if (mainScroll != null) mainScroll.post(() -> mainScroll.scrollTo(0, scrollY));
             return;
         }
-        oldBody.animate().cancel();
-        oldBody.animate()
-                .alpha(0f)
-                .setDuration(120L)
-                .withEndAction(() -> {
-                    if (!precipitationMode) return;
-                    renderPrecipitationContent();
-                    View newBody = precipitationBody;
-                    if (newBody != null) {
-                        newBody.setAlpha(0f);
-                        newBody.animate().alpha(1f).setDuration(150L).start();
-                    }
-                    if (mainScroll != null) {
-                        mainScroll.post(() -> mainScroll.scrollTo(0, scrollY));
-                    }
-                })
-                .start();
+        boolean twoHours = hours == MINUTE_RANGE_TWO_HOURS;
+        updateForecastModeButton(minuteTwoButton, twoHours, "Two hour precipitation range");
+        updateForecastModeButton(minuteSixButton, !twoHours, "Six hour precipitation range");
+
+        View selected = twoHours ? minuteTwoButton : minuteSixButton;
+        ViewGroup.LayoutParams params = minuteRangeIndicator.getLayoutParams();
+        if (selected.getWidth() > 0 && params.width != selected.getWidth()) {
+            params.width = selected.getWidth();
+            minuteRangeIndicator.setLayoutParams(params);
+        }
+        float targetX = selected.getLeft();
+        boolean animate = animationsAllowed();
+        minuteRangeIndicator.animate().cancel();
+        if (animate) {
+            minuteRangeIndicator.animate()
+                    .translationX(targetX)
+                    .setDuration(220L)
+                    .setInterpolator(new DecelerateInterpolator(1.6f))
+                    .start();
+        } else {
+            minuteRangeIndicator.setTranslationX(targetX);
+        }
+
+        ZoneId zone = minuteRangeZone != null
+                ? minuteRangeZone
+                : minuteResponseZone(minuteRangeState.response);
+        LinearLayout host = minuteRangeContentHost;
+        host.animate().cancel();
+        removePageGlassDrawables(host);
+        host.removeAllViews();
+        populateMinuteRangeContent(host, minuteRangeState, zone);
+
+        if (animate) {
+            host.setAlpha(0f);
+            host.setTranslationY(dp(10));
+            host.animate()
+                    .alpha(1f)
+                    .translationY(0f)
+                    .setUpdateListener(animation -> {
+                        if (tileWeatherOverlay != null && tileWeatherOverlay.needsPageScrollSync()) {
+                            tileWeatherOverlay.invalidate();
+                        }
+                    })
+                    .setDuration(200L)
+                    .setInterpolator(new DecelerateInterpolator(1.5f))
+                    .start();
+        } else {
+            host.setAlpha(1f);
+            host.setTranslationY(0f);
+        }
+        host.requestLayout();
+        if (forecastPageHost != null) forecastPageHost.requestLayout();
+        if (mainScroll != null) {
+            mainScroll.post(() -> mainScroll.scrollTo(0, scrollY));
+        }
     }
 
     void addMinutePageCard(LinearLayout page, View child, int topMarginDp) {
@@ -462,14 +579,36 @@ abstract class MinuteForecastRenderingActivity extends MinuteForecastActivity {
     }
 
     void addMinuteAttribution(LinearLayout page) {
-        boolean openMeteo = OpenMeteoConfig.isPrecipitationOpenMeteo(this);
         MinuteForecastState state = minuteForecastStateForCurrentScope();
-        JSONObject model = state == null || state.response == null ? null : state.response.optJSONObject("_openMeteo");
+        JSONObject response = state == null ? null : state.response;
+        boolean openWeather = response == null ? OpenMeteoConfig.isPrecipitationOpenWeather(this)
+                : response.has(OpenWeatherClient.META_KEY);
+        if (openWeather) {
+            addOpenWeatherAttribution(page);
+            return;
+        }
+        boolean openMeteo = response == null ? OpenMeteoConfig.isPrecipitationOpenMeteo(this)
+                : response.has("_openMeteo");
+        JSONObject model = response == null ? null : response.optJSONObject("_openMeteo");
         String modelLabel = model == null ? OpenMeteoConfig.modelLabel(
                 PrecipitationModelPolicy.resolve(OpenMeteoConfig.model(this), latitude, longitude))
                 : model.optString("modelLabel", "Best Match");
         addDataAttribution(page, openMeteo, true, false, false,
                 "Open-Meteo · " + modelLabel + " · 15 min");
+    }
+
+    void addOpenWeatherAttribution(LinearLayout page) {
+        LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.VERTICAL);
+        footer.setGravity(Gravity.CENTER_HORIZONTAL);
+        footer.setPadding(dp(4), dp(12), dp(4), dp(8));
+        TextView attribution = text("Weather data by OpenWeather One Call 4.0\nhttps://openweathermap.org/",
+                12, false, SOFT_WHITE);
+        attribution.setGravity(Gravity.CENTER);
+        attribution.setLinkTextColor(Color.WHITE);
+        android.text.util.Linkify.addLinks(attribution, android.text.util.Linkify.WEB_URLS);
+        footer.addView(attribution);
+        page.addView(footer, new LinearLayout.LayoutParams(-1, -2));
     }
 
     void addDataAttribution(LinearLayout page, boolean openMeteo, boolean weather,

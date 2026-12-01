@@ -26,6 +26,85 @@ final class CombinedForecastWidgetChart {
 
     private CombinedForecastWidgetChart() { }
 
+    /** Reusable scratch objects and cached shaders so interactive view redraws allocate zero heap memory. */
+    static final class DrawScratch {
+        final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
+        final Paint capPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint areaPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
+        final Paint linePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint dotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Path linePath = new Path();
+        final Path areaPath = new Path();
+        final Path barPath = new Path();
+        final RectF bounds = new RectF();
+        final float[] radii = new float[8];
+        float[] rx = new float[0];
+        float[] ry = new float[0];
+        float[] d = new float[0];
+        float[] m = new float[0];
+        private float colTop = Float.NaN;
+        private float colBottom = Float.NaN;
+        private LinearGradient colShader;
+        private float areaTop = Float.NaN;
+        private float areaBottom = Float.NaN;
+        private LinearGradient areaShader;
+
+        DrawScratch() {
+            fillPaint.setStyle(Paint.Style.FILL);
+            capPaint.setStyle(Paint.Style.STROKE);
+            capPaint.setStrokeCap(Paint.Cap.ROUND);
+            capPaint.setColor(Color.argb(175, 192, 244, 255));
+            areaPaint.setStyle(Paint.Style.FILL);
+            linePaint.setStyle(Paint.Style.STROKE);
+            linePaint.setStrokeCap(Paint.Cap.ROUND);
+            linePaint.setStrokeJoin(Paint.Join.ROUND);
+            dotPaint.setStyle(Paint.Style.FILL);
+            dotPaint.setColor(Color.argb(215, 176, 234, 255));
+        }
+
+        void ensureCapacity(int count) {
+            if (rx.length < count) {
+                int cap = Math.max(16, count);
+                rx = new float[cap];
+                ry = new float[cap];
+                d = new float[cap];
+                m = new float[cap];
+            }
+        }
+
+        LinearGradient columnShader(float top, float bottom) {
+            if (colShader == null || colTop != top || colBottom != bottom) {
+                colTop = top;
+                colBottom = bottom;
+                colShader = new LinearGradient(
+                        0f, top, 0f, bottom,
+                        new int[]{
+                                Color.argb(176, 134, 228, 255),
+                                Color.argb(126, 58, 168, 248),
+                                Color.argb(56, 28, 102, 212)
+                        },
+                        new float[]{0f, 0.55f, 1f}, Shader.TileMode.CLAMP);
+            }
+            return colShader;
+        }
+
+        LinearGradient areaGradient(float top, float bottom) {
+            if (areaShader == null || areaTop != top || areaBottom != bottom) {
+                areaTop = top;
+                areaBottom = bottom;
+                areaShader = new LinearGradient(
+                        0f, top, 0f, bottom,
+                        new int[]{
+                                Color.argb(118, 128, 222, 255),
+                                Color.argb(66, 58, 170, 248),
+                                Color.argb(16, 28, 112, 224)
+                        },
+                        new float[]{0f, 0.58f, 1f}, Shader.TileMode.CLAMP);
+            }
+            return areaShader;
+        }
+    }
+
     static float bitmapScale(int widthDp, int heightDp, float density) {
         float target = Math.max(2f, Math.min(3f, Float.isFinite(density) && density > 0f ? density : 2f));
         double maxPixels = 850_000d; // <= 3.4 MB ARGB_8888, safely within RemoteViews Binder limits
@@ -82,10 +161,10 @@ final class CombinedForecastWidgetChart {
         float heightFactor = height < 92 ? Math.max(0.84f, height / 92f) : 1.0f;
         float scale = clampedScale * narrowFactor * heightFactor;
 
-        float daySize = Math.max(8f, Math.min(11.5f, 9.8f * scale));
-        float tempSize = Math.max(8.5f, Math.min(12.5f, 10.4f * scale));
-        float precipSize = Math.max(7.4f, Math.min(10.4f, 8.6f * scale));
-        boolean showTwoLinePrecip = height >= 134 && data.hasPrecipitationAmount
+        float daySize = Math.max(9.5f, Math.min(13.5f, 11.6f * scale));
+        float tempSize = Math.max(10.0f, Math.min(14.5f, 12.2f * scale));
+        float precipSize = Math.max(8.8f, Math.min(12.2f, 10.2f * scale));
+        boolean showTwoLinePrecip = height >= 142 && data.hasPrecipitationAmount
                 && data.hasPrecipitationProbability;
 
         // Subtle Today column anchor behind the full column height.
@@ -167,8 +246,8 @@ final class CombinedForecastWidgetChart {
         }
 
         // Layer 2 (on top): unified high/low shaded band, warm golden-cream high curve & ice-blue low curve.
-        float topClearance = Math.min(plotHeight * 0.30f, tempSize + 4.5f);
-        float bottomClearance = Math.min(plotHeight * 0.32f, tempSize + 5.0f);
+        float topClearance = Math.min(plotHeight * 0.34f, tempSize + 4.5f);
+        float bottomClearance = Math.min(plotHeight * 0.34f, tempSize + 5.0f);
         float tempTop = plotTop + topClearance;
         float tempBottom = Math.max(tempTop + 6f, plotBottom - bottomClearance);
 
@@ -294,28 +373,28 @@ final class CombinedForecastWidgetChart {
 
     static void drawPrecipitationColumns(Canvas canvas, float[] xs, float[] fractions, int count,
             float top, float bottom, float barWidth, float cornerRadius) {
+        drawPrecipitationColumns(canvas, xs, fractions, count, top, bottom, barWidth, cornerRadius, null);
+    }
+
+    static void drawPrecipitationColumns(Canvas canvas, float[] xs, float[] fractions, int count,
+            float top, float bottom, float barWidth, float cornerRadius, DrawScratch scratch) {
         if (count <= 0 || bottom <= top) return;
+        if (scratch == null) scratch = new DrawScratch();
         float height = bottom - top;
-        Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
-        fillPaint.setStyle(Paint.Style.FILL);
-        fillPaint.setShader(new LinearGradient(
-                0f, top, 0f, bottom,
-                new int[]{
-                        Color.argb(176, 134, 228, 255),
-                        Color.argb(126, 58, 168, 248),
-                        Color.argb(56, 28, 102, 212)
-                },
-                new float[]{0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
+        scratch.fillPaint.setShader(scratch.columnShader(top, bottom));
+        scratch.capPaint.setStrokeWidth(Math.max(0.8f, cornerRadius * 0.30f));
 
-        Paint capPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        capPaint.setStyle(Paint.Style.STROKE);
-        capPaint.setStrokeWidth(Math.max(0.8f, cornerRadius * 0.30f));
-        capPaint.setStrokeCap(Paint.Cap.ROUND);
-        capPaint.setColor(Color.argb(175, 192, 244, 255));
-
-        Path barPath = new Path();
-        RectF bounds = new RectF();
-        float[] radii = {cornerRadius, cornerRadius, cornerRadius, cornerRadius, 0f, 0f, 0f, 0f};
+        float[] radii = scratch.radii;
+        radii[0] = cornerRadius;
+        radii[1] = cornerRadius;
+        radii[2] = cornerRadius;
+        radii[3] = cornerRadius;
+        radii[4] = 0f;
+        radii[5] = 0f;
+        radii[6] = 0f;
+        radii[7] = 0f;
+        Path barPath = scratch.barPath;
+        RectF bounds = scratch.bounds;
         for (int i = 0; i < count; i++) {
             float frac = fractions[i];
             if (!Float.isFinite(frac) || frac <= 0f) continue;
@@ -329,16 +408,21 @@ final class CombinedForecastWidgetChart {
             barPath.reset();
             bounds.set(left, barTop, right, bottom);
             barPath.addRoundRect(bounds, radii, Path.Direction.CW);
-            canvas.drawPath(barPath, fillPaint);
+            canvas.drawPath(barPath, scratch.fillPaint);
             if (barH >= 1.2f) {
                 float capInset = Math.min(cornerRadius * 0.7f, barWidth * 0.25f);
-                canvas.drawLine(left + capInset, barTop + 0.4f, right - capInset, barTop + 0.4f, capPaint);
+                canvas.drawLine(left + capInset, barTop + 0.4f, right - capInset, barTop + 0.4f, scratch.capPaint);
             }
         }
     }
 
     static void drawPrecipitationLine(Canvas canvas, float[] xs, float[] fractions, int count,
             float top, float bottom, float strokeWidth, float dotRadius) {
+        drawPrecipitationLine(canvas, xs, fractions, count, top, bottom, strokeWidth, dotRadius, null);
+    }
+
+    static void drawPrecipitationLine(Canvas canvas, float[] xs, float[] fractions, int count,
+            float top, float bottom, float strokeWidth, float dotRadius, DrawScratch scratch) {
         if (count <= 0 || bottom <= top) return;
         float height = bottom - top;
         boolean anyPositive = false;
@@ -350,28 +434,15 @@ final class CombinedForecastWidgetChart {
         }
         if (!anyPositive) return;
 
-        Paint areaPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
-        areaPaint.setStyle(Paint.Style.FILL);
-        areaPaint.setShader(new LinearGradient(
-                0f, top, 0f, bottom,
-                new int[]{
-                        Color.argb(118, 128, 222, 255),
-                        Color.argb(66, 58, 170, 248),
-                        Color.argb(16, 28, 112, 224)
-                },
-                new float[]{0f, 0.58f, 1f}, Shader.TileMode.CLAMP));
+        if (scratch == null) scratch = new DrawScratch();
+        scratch.ensureCapacity(count);
+        scratch.areaPaint.setShader(scratch.areaGradient(top, bottom));
+        scratch.linePaint.setStrokeWidth(Math.max(0.5f, strokeWidth));
+        scratch.linePaint.setColor(PRECIP_STROKE_COLOR);
+        scratch.linePaint.clearShadowLayer();
 
-        Paint linePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        linePaint.setStyle(Paint.Style.STROKE);
-        linePaint.setStrokeWidth(Math.max(0.5f, strokeWidth));
-        linePaint.setStrokeCap(Paint.Cap.ROUND);
-        linePaint.setStrokeJoin(Paint.Join.ROUND);
-        linePaint.setColor(PRECIP_STROKE_COLOR);
-
-        Paint dotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        dotPaint.setStyle(Paint.Style.FILL);
-        dotPaint.setColor(Color.argb(215, 176, 234, 255));
-
+        float[] rx = scratch.rx;
+        float[] ry = scratch.ry;
         int start = 0;
         while (start < count) {
             while (start < count && !Float.isFinite(fractions[start])) start++;
@@ -379,8 +450,6 @@ final class CombinedForecastWidgetChart {
             int end = start;
             while (end < count && Float.isFinite(fractions[end])) end++;
             int runLen = end - start;
-            float[] rx = new float[runLen];
-            float[] ry = new float[runLen];
             for (int k = 0; k < runLen; k++) {
                 float f = Math.max(0f, Math.min(1f, fractions[start + k]));
                 rx[k] = xs[start + k];
@@ -393,22 +462,22 @@ final class CombinedForecastWidgetChart {
                 if (f0 > 0f) {
                     float baseR = dotRadius > 0f ? dotRadius : Math.max(1.2f, strokeWidth);
                     float r = f0 < 0.05f ? baseR * (0.45f + 0.55f * (f0 / 0.05f)) : baseR;
-                    canvas.drawCircle(rx[0], ry[0], r, dotPaint);
+                    canvas.drawCircle(rx[0], ry[0], r, scratch.dotPaint);
                 }
             } else {
-                Path linePath = buildMonotonePath(rx, ry, runLen, top, bottom);
-                Path areaPath = new Path(linePath);
-                areaPath.lineTo(rx[runLen - 1], bottom);
-                areaPath.lineTo(rx[0], bottom);
-                areaPath.close();
-                canvas.drawPath(areaPath, areaPaint);
-                canvas.drawPath(linePath, linePaint);
+                buildMonotonePathInto(scratch.linePath, rx, ry, runLen, top, bottom, scratch.d, scratch.m);
+                scratch.areaPath.set(scratch.linePath);
+                scratch.areaPath.lineTo(rx[runLen - 1], bottom);
+                scratch.areaPath.lineTo(rx[0], bottom);
+                scratch.areaPath.close();
+                canvas.drawPath(scratch.areaPath, scratch.areaPaint);
+                canvas.drawPath(scratch.linePath, scratch.linePaint);
                 if (dotRadius > 0f) {
                     for (int k = 0; k < runLen; k++) {
                         float fk = Math.max(0f, Math.min(1f, fractions[start + k]));
                         if (fk > 0f) {
                             float r = fk < 0.05f ? dotRadius * (0.45f + 0.55f * (fk / 0.05f)) : dotRadius;
-                            canvas.drawCircle(rx[k], ry[k], r, dotPaint);
+                            canvas.drawCircle(rx[k], ry[k], r, scratch.dotPaint);
                         }
                     }
                 }
@@ -458,21 +527,33 @@ final class CombinedForecastWidgetChart {
 
     static void drawTemperatureCurve(Canvas canvas, float[] xs, float[] ys, Integer[] values,
             int count, int color, float strokeWidth) {
-        drawTemperatureCurve(canvas, xs, ys, values, count, color, strokeWidth, false);
+        drawTemperatureCurve(canvas, xs, ys, values, count, color, strokeWidth, false, null);
+    }
+
+    static void drawTemperatureCurve(Canvas canvas, float[] xs, float[] ys, Integer[] values,
+            int count, int color, float strokeWidth, DrawScratch scratch) {
+        drawTemperatureCurve(canvas, xs, ys, values, count, color, strokeWidth, false, scratch);
     }
 
     static void drawTemperatureCurve(Canvas canvas, float[] xs, float[] ys, Integer[] values,
             int count, int color, float strokeWidth, boolean withShadow) {
-        Paint linePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        linePaint.setStyle(Paint.Style.STROKE);
-        linePaint.setStrokeWidth(strokeWidth);
-        linePaint.setStrokeCap(Paint.Cap.ROUND);
-        linePaint.setStrokeJoin(Paint.Join.ROUND);
-        linePaint.setColor(color);
+        drawTemperatureCurve(canvas, xs, ys, values, count, color, strokeWidth, withShadow, null);
+    }
+
+    static void drawTemperatureCurve(Canvas canvas, float[] xs, float[] ys, Integer[] values,
+            int count, int color, float strokeWidth, boolean withShadow, DrawScratch scratch) {
+        if (scratch == null) scratch = new DrawScratch();
+        scratch.ensureCapacity(count);
+        scratch.linePaint.setStrokeWidth(strokeWidth);
+        scratch.linePaint.setColor(color);
         if (withShadow) {
-            linePaint.setShadowLayer(1.6f, 0f, 0.7f, SHADOW_COLOR);
+            scratch.linePaint.setShadowLayer(1.6f, 0f, 0.7f, SHADOW_COLOR);
+        } else {
+            scratch.linePaint.clearShadowLayer();
         }
 
+        float[] rx = scratch.rx;
+        float[] ry = scratch.ry;
         int start = 0;
         while (start < count) {
             while (start < count && values[start] == null) start++;
@@ -481,13 +562,12 @@ final class CombinedForecastWidgetChart {
             while (end < count && values[end] != null) end++;
             int runLen = end - start;
             if (runLen >= 2) {
-                float[] rx = new float[runLen];
-                float[] ry = new float[runLen];
                 for (int k = 0; k < runLen; k++) {
                     rx[k] = xs[start + k];
                     ry[k] = ys[start + k];
                 }
-                canvas.drawPath(buildSmoothCurvePath(rx, ry, runLen), linePaint);
+                buildSmoothCurvePathInto(scratch.linePath, rx, ry, runLen);
+                canvas.drawPath(scratch.linePath, scratch.linePaint);
             }
             start = end;
         }
@@ -495,34 +575,48 @@ final class CombinedForecastWidgetChart {
 
     static Path buildSmoothCurvePath(float[] xs, float[] ys, int count) {
         Path path = new Path();
-        if (count <= 0) return path;
+        buildSmoothCurvePathInto(path, xs, ys, count);
+        return path;
+    }
+
+    private static void buildSmoothCurvePathInto(Path path, float[] xs, float[] ys, int count) {
+        path.reset();
+        if (count <= 0) return;
         path.moveTo(xs[0], ys[0]);
         for (int i = 1; i < count; i++) {
             float mid = (xs[i - 1] + xs[i]) * 0.5f;
             path.cubicTo(mid, ys[i - 1], mid, ys[i], xs[i], ys[i]);
         }
-        return path;
     }
 
     /** Fritsch-Carlson monotone cubic Bezier path so precipitation curves never undershoot below baseline. */
     static Path buildMonotonePath(float[] xs, float[] ys, int count, float minY, float maxY) {
         Path path = new Path();
-        if (count <= 0) return path;
+        if (count <= 2) {
+            buildMonotonePathInto(path, xs, ys, count, minY, maxY, null, null);
+        } else {
+            buildMonotonePathInto(path, xs, ys, count, minY, maxY, new float[count - 1], new float[count]);
+        }
+        return path;
+    }
+
+    private static void buildMonotonePathInto(Path path, float[] xs, float[] ys, int count,
+            float minY, float maxY, float[] d, float[] m) {
+        path.reset();
+        if (count <= 0) return;
         path.moveTo(xs[0], ys[0]);
-        if (count == 1) return path;
+        if (count == 1) return;
         if (count == 2) {
             float mid = (xs[0] + xs[1]) * 0.5f;
             path.cubicTo(mid, ys[0], mid, ys[1], xs[1], ys[1]);
-            return path;
+            return;
         }
 
-        float[] d = new float[count - 1];
         for (int i = 0; i < count - 1; i++) {
             float dx = xs[i + 1] - xs[i];
             d[i] = dx > 0f ? (ys[i + 1] - ys[i]) / dx : 0f;
         }
 
-        float[] m = new float[count];
         m[0] = d[0];
         m[count - 1] = d[count - 2];
         for (int i = 1; i < count - 1; i++) {
@@ -545,7 +639,6 @@ final class CombinedForecastWidgetChart {
             float cp2y = clamp(ys[i + 1] - m[i + 1] * dx / 3f, minY, maxY);
             path.cubicTo(cp1x, cp1y, cp2x, cp2y, xs[i + 1], ys[i + 1]);
         }
-        return path;
     }
 
     static float mapTemperature(Integer value, int min, int max, float top, float bottom) {

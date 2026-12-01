@@ -16,6 +16,7 @@ public final class WidgetRefreshJobService extends JobService {
     // share this worker and all receive a completion rather than being discarded.
     private final HashMap<Integer, JobParameters> activeJobs = new HashMap<>();
     private Thread worker;
+    private long workerGeneration;
 
     static boolean isRunning() { return WORKERS.get() > 0; }
 
@@ -23,6 +24,7 @@ public final class WidgetRefreshJobService extends JobService {
         if (!WidgetRefreshManager.hasWidgets(this)) return false;
         activeJobs.put(params.getJobId(), params);
         if (worker != null) return true;
+        final long thisGeneration = ++workerGeneration;
         WORKERS.incrementAndGet();
         DiagnosticLog.event(DiagnosticLog.Area.WIDGET, DiagnosticLog.Event.REFRESH_STARTED);
         worker = new Thread(() -> {
@@ -34,6 +36,11 @@ public final class WidgetRefreshJobService extends JobService {
                 DiagnosticLog.event(DiagnosticLog.Area.WIDGET, completed
                         ? DiagnosticLog.Event.REFRESH_SUCCEEDED : DiagnosticLog.Event.REFRESH_PENDING);
                 main.post(() -> {
+                    if (workerGeneration != thisGeneration) {
+                        WORKERS.decrementAndGet();
+                        WidgetRefreshManager.reconcile(getApplicationContext());
+                        return;
+                    }
                     ArrayList<JobParameters> finishing = new ArrayList<>(activeJobs.values());
                     activeJobs.clear();
                     worker = null;
@@ -53,9 +60,11 @@ public final class WidgetRefreshJobService extends JobService {
 
     @Override public boolean onStopJob(JobParameters params) {
         DiagnosticLog.event(DiagnosticLog.Area.WIDGET, DiagnosticLog.Event.REFRESH_STOPPED);
-        if (activeJobs.get(params.getJobId()) == params) {
-            activeJobs.remove(params.getJobId());
-            if (activeJobs.isEmpty() && worker != null) worker.interrupt();
+        if (activeJobs.remove(params.getJobId()) != null && activeJobs.isEmpty() && worker != null) {
+            Thread stoppedWorker = worker;
+            worker = null;
+            workerGeneration++;
+            stoppedWorker.interrupt();
         }
         return WidgetRefreshManager.hasWidgets(this);
     }

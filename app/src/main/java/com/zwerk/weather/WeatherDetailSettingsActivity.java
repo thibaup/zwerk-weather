@@ -110,8 +110,8 @@ public class WeatherDetailSettingsActivity extends Activity {
 
     private String scene = "day";
     private boolean daytime = true;
-    private int surfaceTop = Color.argb(154, 72, 132, 205);
-    private int surfaceBottom = Color.argb(126, 72, 118, 174);
+    private int surfaceTop = opaqueEnough(GlassDrawable.DAY_CARD_TOP, 154);
+    private int surfaceBottom = opaqueEnough(GlassDrawable.DAY_CARD_BOTTOM, 126);
     private int accent = Color.rgb(151, 211, 255);
     private int scrimBase = Color.rgb(8, 55, 120);
 
@@ -130,6 +130,12 @@ public class WeatherDetailSettingsActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 33) Api33BackNavigation.register(this);
     }
 
+    @Override
+    protected void onDestroy() {
+        ActivityChrome.dismissTrackedDialogs(this);
+        super.onDestroy();
+    }
+
     private void readSceneStyle() {
         Intent intent = getIntent();
         scene = intent == null ? null : intent.getStringExtra(EXTRA_SCENE);
@@ -145,8 +151,8 @@ public class WeatherDetailSettingsActivity extends Activity {
         int fallbackTop;
         int fallbackBottom;
         if ("night".equals(scene)) {
-            fallbackTop = Color.argb(164, 18, 44, 84);
-            fallbackBottom = Color.argb(136, 8, 24, 52);
+            fallbackTop = opaqueEnough(GlassDrawable.NIGHT_CARD_TOP, 164);
+            fallbackBottom = opaqueEnough(GlassDrawable.NIGHT_CARD_BOTTOM, 136);
             scrimBase = Color.rgb(3, 13, 31);
         } else if ("rain".equals(scene) || "thunder".equals(scene) || "fog".equals(scene)) {
             fallbackTop = Color.argb(166, 49, 70, 89);
@@ -159,8 +165,8 @@ public class WeatherDetailSettingsActivity extends Activity {
             fallbackBottom = Color.argb(130, 52, 80, 105);
             scrimBase = Color.rgb(58, 84, 108);
         } else {
-            fallbackTop = Color.argb(154, 72, 132, 205);
-            fallbackBottom = Color.argb(126, 72, 118, 174);
+            fallbackTop = opaqueEnough(GlassDrawable.DAY_CARD_TOP, 154);
+            fallbackBottom = opaqueEnough(GlassDrawable.DAY_CARD_BOTTOM, 126);
             scrimBase = Color.rgb(8, 55, 120);
         }
 
@@ -205,30 +211,7 @@ public class WeatherDetailSettingsActivity extends Activity {
 
     private void configureWindow() {
         Window window = getWindow();
-        window.setStatusBarColor(Color.TRANSPARENT);
-        window.setNavigationBarColor(Color.TRANSPARENT);
-        window.setNavigationBarDividerColor(Color.TRANSPARENT);
-        if (Build.VERSION.SDK_INT >= 29) {
-            window.setStatusBarContrastEnforced(false);
-            window.setNavigationBarContrastEnforced(false);
-        }
-
-        View decor = window.getDecorView();
-        if (Build.VERSION.SDK_INT >= 30) {
-            window.setDecorFitsSystemWindows(false);
-            WindowInsetsController controller = decor.getWindowInsetsController();
-            if (controller != null) {
-                controller.setSystemBarsAppearance(
-                        0,
-                        WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                                | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
-            }
-        } else {
-            decor.setSystemUiVisibility(
-                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
-        }
+        ActivityChrome.configureEdgeToEdge(window, Color.TRANSPARENT, false);
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
     }
 
@@ -381,7 +364,7 @@ public class WeatherDetailSettingsActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(60)));
 
         WeatherBackButton back = new WeatherBackButton(this);
-        back.setContentDescription("Back");
+        back.setContentDescription(UiTranslations.text(this, "Back"));
         back.setClickable(true);
         back.setFocusable(true);
         back.setOnClickListener(v -> handleBack());
@@ -431,18 +414,18 @@ public class WeatherDetailSettingsActivity extends Activity {
         Switch toggle = new Switch(this);
         toggle.setShowText(false);
         toggle.setChecked(prefs.getBoolean(preferenceKey, defaultValue));
-        toggle.setContentDescription(title);
+        toggle.setContentDescription(UiTranslations.text(this, title));
         toggle.setMinimumHeight(dp(48));
         applySwitchPalette(toggle);
         if (Build.VERSION.SDK_INT >= 30) {
-            toggle.setStateDescription(toggle.isChecked() ? "On" : "Off");
+            toggle.setStateDescription(UiTranslations.text(this, toggle.isChecked() ? "On" : "Off"));
         }
         toggle.setOnCheckedChangeListener((buttonView, isChecked) -> {
             if (!syncingSwitches) {
                 prefs.edit().putBoolean(preferenceKey, isChecked).apply();
             }
             if (Build.VERSION.SDK_INT >= 30) {
-                buttonView.setStateDescription(isChecked ? "On" : "Off");
+                buttonView.setStateDescription(UiTranslations.text(this, isChecked ? "On" : "Off"));
             }
         });
 
@@ -470,7 +453,9 @@ public class WeatherDetailSettingsActivity extends Activity {
         row.setClickable(true);
         row.setFocusable(true);
         row.setContentDescription(
-                "Restore recommended defaults. Resets only the Weather details switches on this screen.");
+                UiTranslations.text(this, "Restore recommended defaults") + ". "
+                        + UiTranslations.text(this,
+                                "Resets only the Weather details switches on this screen."));
         row.setOnClickListener(v -> restoreRecommendedDefaults());
 
         LinearLayout labels = new LinearLayout(this);

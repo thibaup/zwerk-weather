@@ -84,8 +84,8 @@ abstract class OptionalWeatherDataActivity extends WeatherApiActivity {
         }
         if (rerender) rerenderOverviewPreservingScroll();
         if (!requestEnabledData) return;
-        if (airChanged && airQualityEnabled()) requestOptionalData(true, false, true);
-        if (pollenChanged && pollenEnabled()) requestOptionalData(false, true, true);
+        if (airChanged && airQualityEnabled()) requestOptionalData(true, false, false);
+        if (pollenChanged && pollenEnabled()) requestOptionalData(false, true, false);
         if (alertsChanged && severeAlertsEnabled()) requestSevereWeatherAlerts();
     }
 
@@ -96,6 +96,7 @@ abstract class OptionalWeatherDataActivity extends WeatherApiActivity {
         final double lon = longitude;
         final String language = Locale.getDefault().toLanguageTag();
         final String scopeKey = SevereAlertCache.key(lat, lon, language);
+        final String requestKey = scopeKey + "|" + generation;
         SevereAlertCache.Entry inMemory;
         boolean startLoad;
         synchronized (optionalDataLock) {
@@ -110,7 +111,7 @@ abstract class OptionalWeatherDataActivity extends WeatherApiActivity {
                 alertMemoryCache.remove(scopeKey);
                 severeAlertsState = new OptionalDataState(
                         generation, lat, lon, language, true, false, "", "Weather alerts loading");
-                startLoad = alertLoadsInFlight.add(scopeKey);
+                startLoad = alertLoadsInFlight.add(requestKey);
             }
         }
         rerenderOverviewPreservingScroll();
@@ -122,12 +123,22 @@ abstract class OptionalWeatherDataActivity extends WeatherApiActivity {
                 if (severeAlertCache == null) severeAlertCache = new SevereAlertCache(this);
                 result = severeAlertCache.read(lat, lon, language);
                 if (result == null && severeAlertsEnabled()) {
-                    String key = readApiKey();
-                    if (!key.isEmpty()) {
-                        JSONObject response = loadSevereAlerts(lat, lon, language, key);
+                    if (OpenMeteoConfig.isOpenWeather(this)) {
+                        JSONArray alertIds = lastCurrentWeather == null
+                                ? null : lastCurrentWeather.optJSONArray("_openWeatherAlertIds");
+                        JSONObject response = OpenWeatherClient.loadAlerts(
+                                this, lat, lon, language, alertIds);
                         result = new SevereAlertCache.Entry(response, System.currentTimeMillis());
                         severeAlertCache.write(lat, lon, language, response);
                         fetchedFromNetwork = true;
+                    } else if (OpenMeteoConfig.isGoogle(this)) {
+                        String key = readApiKey();
+                        if (!key.isEmpty()) {
+                            JSONObject response = loadSevereAlerts(lat, lon, language, key);
+                            result = new SevereAlertCache.Entry(response, System.currentTimeMillis());
+                            severeAlertCache.write(lat, lon, language, response);
+                            fetchedFromNetwork = true;
+                        }
                     }
                 }
             } catch (Exception ignored) { }
@@ -135,16 +146,19 @@ abstract class OptionalWeatherDataActivity extends WeatherApiActivity {
             final boolean notify = fetchedFromNetwork;
             runOnUiThread(() -> {
                 synchronized (optionalDataLock) {
-                    alertLoadsInFlight.remove(scopeKey);
-                    if (delivered != null) alertMemoryCache.put(scopeKey, delivered);
+                    alertLoadsInFlight.remove(requestKey);
+                    if (delivered != null && generation == weatherRequestGeneration) {
+                        alertMemoryCache.put(scopeKey, delivered);
+                    }
                 }
-                if (!severeAlertsEnabled()
+                if (isFinishing() || isDestroyed() || generation != weatherRequestGeneration
+                        || !severeAlertsEnabled()
                         || !SevereAlertCache.key(latitude, longitude,
                                 Locale.getDefault().toLanguageTag()).equals(scopeKey)) return;
                 severeAlertsState = delivered == null
-                        ? optionalUnavailable(weatherRequestGeneration, lat, lon, language,
+                        ? optionalUnavailable(generation, lat, lon, language,
                                 "Weather alerts unavailable")
-                        : alertState(weatherRequestGeneration, lat, lon, language,
+                        : alertState(generation, lat, lon, language,
                                 delivered.response);
                 if (notify && delivered != null) notifyNewSevereAlert(delivered.response);
                 rerenderOverviewPreservingScroll();
@@ -209,7 +223,9 @@ abstract class OptionalWeatherDataActivity extends WeatherApiActivity {
         final double lat = latitude;
         final double lon = longitude;
         final String language = Locale.getDefault().toLanguageTag();
-        final boolean openMeteo = OpenMeteoConfig.isOpenMeteo(this);
+        final String initialProvider = OpenMeteoConfig.provider(this);
+        final boolean useOpenMeteoEnv = OpenMeteoConfig.OPEN_METEO.equals(initialProvider)
+                || OpenMeteoConfig.OPEN_WEATHER.equals(initialProvider);
         final String providerScope = OpenMeteoConfig.cacheScope(this);
         final long requestSerial;
         synchronized (optionalDataLock) {
@@ -230,11 +246,11 @@ abstract class OptionalWeatherDataActivity extends WeatherApiActivity {
 
         optionalExecutor.execute(() -> {
             OptionalDataState result;
-            String endpointName = openMeteo ? "open-meteo-air-quality"
+            String endpointName = useOpenMeteoEnv ? "open-meteo-air-quality"
                     : airQuality ? "air-quality-current" : "pollen-forecast";
             try {
                 String fetchScope = (airQuality ? "air" : "pollen") + "|" + providerScope
-                        + "|" + Double.toHexString(lat) + "|" + Double.toHexString(lon)
+                        + "|" + String.format(Locale.US, "%.5f|%.5f", lat, lon)
                         + "|" + language;
                 synchronized (optionalRequestLock(fetchScope)) {
                     OptionalDataState cached = force
@@ -244,9 +260,9 @@ abstract class OptionalWeatherDataActivity extends WeatherApiActivity {
                     if (cached != null) {
                         result = cached;
                     } else {
-                        String key = openMeteo
+                        String key = useOpenMeteoEnv
                                 ? OpenMeteoConfig.readCustomerKey(this) : readApiKey();
-                        if (openMeteo) {
+                        if (useOpenMeteoEnv) {
                             result = airQuality
                                     ? OpenMeteoEnvironmentClient.loadAirQuality(
                                             this, generation, lat, lon, language, key)
@@ -300,7 +316,7 @@ abstract class OptionalWeatherDataActivity extends WeatherApiActivity {
             final OptionalDataState delivered = result;
             runOnUiThread(() -> {
                 if (!optionalScopeCurrent(generation, lat, lon, language)
-                        || openMeteo != OpenMeteoConfig.isOpenMeteo(this)) return;
+                        || !initialProvider.equals(OpenMeteoConfig.provider(this))) return;
                 if (airQuality && !airQualityEnabled()) return;
                 if (pollen && !pollenEnabled()) return;
                 synchronized (optionalDataLock) {
@@ -418,8 +434,7 @@ abstract class OptionalWeatherDataActivity extends WeatherApiActivity {
 
     File optionalDataCacheFile(
             boolean airQuality, double lat, double lon, String language) {
-        String identity = Double.toHexString(lat)
-                + "|" + Double.toHexString(lon)
+        String identity = String.format(Locale.US, "%.5f|%.5f", lat, lon)
                 + "|" + (language == null ? "" : language)
                 + "|" + OpenMeteoConfig.cacheScope(this);
         String prefix = airQuality
@@ -456,7 +471,9 @@ abstract class OptionalWeatherDataActivity extends WeatherApiActivity {
             JSONObject details = root.optJSONObject("details");
             boolean noData = details != null && details.optBoolean("_noData", false);
             if (!available && !noData) return null;
-            long maxAge = noData ? 15L * 60L * 1000L
+            boolean partialAirQuality = airQuality && available && details != null
+                    && !details.optBoolean("forecastComplete", true);
+            long maxAge = (noData || partialAirQuality) ? 15L * 60L * 1000L
                     : airQuality ? AIR_QUALITY_CACHE_MAX_AGE_MILLIS
                     : POLLEN_CACHE_MAX_AGE_MILLIS;
             double cachedLat = root.optDouble("latitude", Double.NaN);
@@ -464,8 +481,8 @@ abstract class OptionalWeatherDataActivity extends WeatherApiActivity {
             String scopeLanguage = language == null ? "" : language;
             if (Double.isNaN(cachedLat)
                     || Double.isNaN(cachedLon)
-                    || Double.doubleToLongBits(cachedLat) != Double.doubleToLongBits(lat)
-                    || Double.doubleToLongBits(cachedLon) != Double.doubleToLongBits(lon)
+                    || Math.abs(cachedLat - lat) > 0.00001d
+                    || Math.abs(cachedLon - lon) > 0.00001d
                     || !scopeLanguage.equals(root.optString("language", ""))) {
                 return null;
             }
@@ -643,54 +660,7 @@ abstract class OptionalWeatherDataActivity extends WeatherApiActivity {
         requireOptionalScopeCurrent(generation, lat, lon, language);
         JSONObject response = requestOptionalJson(
                 "pollen-forecast", address.toString(), "GET", null);
-        JSONArray dailyInfo = response.optJSONArray("dailyInfo");
-        JSONObject today = firstObject(dailyInfo);
-        JSONArray types = today == null ? null : today.optJSONArray("pollenTypeInfo");
-        if (types == null || types.length() == 0) {
-            return optionalNoData(generation, lat, lon, language, "Pollen has no data");
-        }
-
-        int maxValue = Integer.MIN_VALUE;
-        String category = "";
-        ArrayList<String> dominant = new ArrayList<>();
-        for (int i = 0; i < types.length(); i++) {
-            JSONObject type = types.optJSONObject(i);
-            JSONObject index = type == null ? null : type.optJSONObject("indexInfo");
-            if (index == null || !index.has("value") || index.isNull("value")) continue;
-            int value = index.optInt("value", Integer.MIN_VALUE);
-            if (value == Integer.MIN_VALUE) continue;
-            String typeName = firstNonEmpty(
-                    stringValue(type, "displayName"),
-                    stringValue(type, "code"));
-            if (value > maxValue) {
-                maxValue = value;
-                category = stringValue(index, "category");
-                dominant.clear();
-                if (!typeName.isEmpty()) dominant.add(typeName);
-            } else if (value == maxValue && !typeName.isEmpty()) {
-                dominant.add(typeName);
-                if (category.isEmpty()) category = stringValue(index, "category");
-            }
-        }
-        if (maxValue == Integer.MIN_VALUE) {
-            return optionalNoData(generation, lat, lon, language, "Pollen has no data");
-        }
-
-        StringBuilder dominantText = new StringBuilder();
-        if (maxValue > 0) {
-            for (int i = 0; i < dominant.size() && i < 3; i++) {
-                if (dominantText.length() > 0) dominantText.append(" · ");
-                dominantText.append(dominant.get(i));
-            }
-        }
-        String level = category.isEmpty() ? Integer.toString(maxValue) : category + " " + maxValue;
-        String value = level + (dominantText.length() == 0 ? "" : "\n" + dominantText);
-        String accessibility = "Today's highest Universal Pollen Index " + maxValue
-                + (category.isEmpty() ? "" : ", " + category)
-                + (dominantText.length() == 0 ? "" : ". Dominant pollen types " + dominantText);
-        return new OptionalDataState(
-                generation, lat, lon, language,
-                false, true, value, accessibility, response);
+        return GooglePollenParser.parseResponse(response, generation, lat, lon, language);
     }
 
     JSONObject requestOptionalJson(
@@ -700,7 +670,7 @@ abstract class OptionalWeatherDataActivity extends WeatherApiActivity {
             JSONObject requestBody) throws Exception {
         // This method only serves Google endpoints. A provider switch can happen
         // after a queued optional task was created but before it reaches HTTP.
-        if (OpenMeteoConfig.isOpenMeteo(this)) {
+        if (!OpenMeteoConfig.isGoogle(this)) {
             throw new SupersededWeatherRequestException();
         }
         ApiRequestBudgetManager.Category category = "pollen-forecast".equals(endpointName)
@@ -708,20 +678,55 @@ abstract class OptionalWeatherDataActivity extends WeatherApiActivity {
                 : "weather-alerts".equals(endpointName)
                 ? ApiRequestBudgetManager.Category.WEATHER
                 : ApiRequestBudgetManager.Category.AIR_QUALITY;
-        ApiRequestBudgetManager.Decision budget =
-                ApiRequestBudgetManager.tryAcquire(this, category);
-        if (!budget.allowed) {
-            DiagnosticLog.event(DiagnosticLog.Area.OPTIONAL, DiagnosticLog.Event.REQUEST_LIMIT);
-            throw new OptionalRequestException(
-                    -2, endpointName, "APP_REQUEST_LIMIT", budget.message);
+        java.util.List<ApiKeyPool.KeyEntry> candidates =
+                ApiKeyPool.orderedCandidates(this, ApiKeyPool.Provider.GOOGLE);
+        if (candidates.isEmpty()) {
+            throw new OptionalRequestException(-1, endpointName, "NO_API_KEY");
         }
+        ApiKeyPool.KeyEntry active = ApiKeyPool.activeKey(this, ApiKeyPool.Provider.GOOGLE);
+        String lastLimitDetail = "";
+        for (ApiKeyPool.KeyEntry entry : candidates) {
+            String apiKey = entry.value;
+            if (GoogleWeatherQuota.isServerCoolingDown(this, apiKey)) {
+                continue;
+            }
+            ApiRequestBudgetManager.Decision budget =
+                    ApiRequestBudgetManager.tryAcquireForKey(this, category, apiKey);
+            if (!budget.allowed) {
+                lastLimitDetail = budget.message;
+                continue;
+            }
+            try {
+                JSONObject res = executeOptionalGoogleRequest(endpointName, address, method, requestBody, apiKey);
+                if (active == null || !entry.id.equals(active.id)) {
+                    ApiKeyPool.setActiveKey(this, ApiKeyPool.Provider.GOOGLE, entry.id);
+                }
+                return res;
+            } catch (OptionalRequestException error) {
+                if (GoogleWeatherQuota.isServerQuotaError(error.statusCode, error.reason)) {
+                    lastLimitDetail = error.detail;
+                    continue;
+                }
+                throw error;
+            }
+        }
+        DiagnosticLog.event(DiagnosticLog.Area.OPTIONAL, DiagnosticLog.Event.REQUEST_LIMIT);
+        throw new OptionalRequestException(-2, endpointName, "APP_REQUEST_LIMIT", lastLimitDetail);
+    }
+
+    private JSONObject executeOptionalGoogleRequest(
+            String endpointName,
+            String address,
+            String method,
+            JSONObject requestBody,
+            String apiKey) throws Exception {
         long diagnosticStart = android.os.SystemClock.elapsedRealtime();
         HttpURLConnection connection = (HttpURLConnection) new URL(address).openConnection();
+        connection.setInstanceFollowRedirects(false);
         connection.setConnectTimeout(12000);
         connection.setReadTimeout(18000);
         connection.setRequestProperty("Accept", "application/json");
-        String apiKey = readApiKey();
-        if (!apiKey.isEmpty()) {
+        if (apiKey != null && !apiKey.isEmpty()) {
             connection.setRequestProperty("X-Goog-Api-Key", apiKey);
         }
         applyAndroidApiKeyRestrictionHeaders(connection);
@@ -741,10 +746,15 @@ abstract class OptionalWeatherDataActivity extends WeatherApiActivity {
             if (code < 200 || code >= 300) {
                 String errorBody = readUtf8Bounded(
                         connection.getErrorStream(), ERROR_BODY_LIMIT_BYTES);
-                throw new OptionalRequestException(
-                        code, endpointName, optionalFailureReason(errorBody, code));
+                String reason = optionalFailureReason(errorBody, code);
+                if (GoogleWeatherQuota.isServerQuotaError(code, reason)) {
+                    GoogleWeatherQuota.recordServerLimit(
+                            this, apiKey, connection.getHeaderField("Retry-After"));
+                }
+                throw new OptionalRequestException(code, endpointName, reason);
             }
-            String payload = readUtf8(connection.getInputStream());
+            String payload = readUtf8Strict(
+                    connection.getInputStream(), MAX_OPTIONAL_JSON_RESPONSE_BYTES);
             if (payload.trim().isEmpty()) {
                 throw new OptionalRequestException(code, endpointName, "EMPTY_RESPONSE");
             }
@@ -766,14 +776,6 @@ abstract class OptionalWeatherDataActivity extends WeatherApiActivity {
 
     void notifyNewSevereAlert(JSONObject response) {
         SevereAlertManager.notifyIfNew(this, response);
-    }
-
-    static int alertSeverityRank(String severity) {
-        if ("EXTREME".equalsIgnoreCase(severity)) return 4;
-        if ("SEVERE".equalsIgnoreCase(severity)) return 3;
-        if ("MODERATE".equalsIgnoreCase(severity)) return 2;
-        if ("MINOR".equalsIgnoreCase(severity)) return 1;
-        return 0;
     }
 
     static String alertTitle(JSONObject alert) {

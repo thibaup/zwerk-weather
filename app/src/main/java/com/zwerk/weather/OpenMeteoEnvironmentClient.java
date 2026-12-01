@@ -59,23 +59,34 @@ final class OpenMeteoEnvironmentClient {
                 OpenMeteoRequestBudgetManager.Category.POLLEN);
         JSONObject current = response.optJSONObject("current");
         JSONObject hourly = response.optJSONObject("hourly");
-        double highest = -1d;
+        boolean anyReading = false;
+        double highest = 0d;
         String dominant = "";
         for (int i = 0; i < POLLEN_KEYS.length; i++) {
             Double value = number(current, POLLEN_KEYS[i]);
             if (value == null) value = firstAvailable(hourly, POLLEN_KEYS[i]);
-            if (value != null && value > highest) {
-                highest = value;
-                dominant = POLLEN_LABELS[i];
+            if (value != null) {
+                anyReading = true;
+                if (value > highest) {
+                    highest = value;
+                    dominant = POLLEN_LABELS[i];
+                }
             }
         }
-        if (highest < 0d) {
+        if (!anyReading) {
             return noData(generation, lat, lon, language,
                     UiTranslations.text(context, "Pollen unavailable here"));
         }
         JSONObject details = new JSONObject();
         details.put("_openMeteo", true);
         details.put("raw", response);
+        if (highest <= 0d || dominant.isEmpty()) {
+            String noneLabel = UiTranslations.text(context, "Pollen: None");
+            String value = noneLabel + "\n0 " + UiTranslations.text(context, "grains/m³");
+            return new OptionalDataState(generation, lat, lon, language, false, true,
+                    value, UiTranslations.text(context, "No pollen detected"),
+                    details);
+        }
         String localizedPlant = UiTranslations.text(context, dominant);
         String value = localizedPlant + "\n" + format(highest) + " "
                 + UiTranslations.text(context, "grains/m³");
@@ -146,6 +157,7 @@ final class OpenMeteoEnvironmentClient {
     private static JSONObject request(Context context, double lat, double lon, String variables,
             int days, String paidKey, OpenMeteoRequestBudgetManager.Category category)
             throws Exception {
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
         if (!Double.isFinite(lat) || !Double.isFinite(lon)
                 || lat < -90d || lat > 90d || lon < -180d || lon > 180d) {
             throw new IllegalArgumentException("Invalid weather coordinates");
@@ -160,25 +172,39 @@ final class OpenMeteoEnvironmentClient {
             address += "&apikey=" + URLEncoder.encode(key, StandardCharsets.UTF_8.name());
         }
         OpenMeteoRequestBudgetManager.Decision budget =
-                OpenMeteoRequestBudgetManager.tryAcquire(context, category);
-        if (!budget.allowed) throw new java.io.IOException(budget.message);
+                OpenMeteoRequestBudgetManager.tryAcquireForKey(context, category, key);
+        if (!budget.allowed) {
+            DiagnosticLog.event(DiagnosticLog.Area.OPEN_METEO, DiagnosticLog.Event.REQUEST_LIMIT);
+            throw new java.io.IOException(budget.message);
+        }
+        long diagnosticStart = android.os.SystemClock.elapsedRealtime();
         HttpURLConnection connection = (HttpURLConnection) new URL(address).openConnection();
+        connection.setInstanceFollowRedirects(false);
         connection.setConnectTimeout(8000);
         connection.setReadTimeout(12000);
         connection.setRequestProperty("Accept", "application/json");
         try {
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
             int status = connection.getResponseCode();
+            DiagnosticLog.http(DiagnosticLog.Area.OPEN_METEO, status,
+                    android.os.SystemClock.elapsedRealtime() - diagnosticStart);
             if (status < 200 || status >= 300) {
                 throw new java.io.IOException("Open-Meteo air quality HTTP " + status);
             }
             try (InputStream input = connection.getInputStream()) {
+                if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
                 JSONObject result = new JSONObject(
-                        WeatherApiActivity.readUtf8Bounded(input, 2 * 1024 * 1024));
+                        WeatherApiActivity.readUtf8Strict(input, WeatherApiActivity.MAX_OPTIONAL_JSON_RESPONSE_BYTES));
                 if (result.optBoolean("error", false)) {
                     throw new java.io.IOException("Open-Meteo air quality request failed");
                 }
                 return result;
             }
+        } catch (InterruptedException interrupted) {
+            throw interrupted;
+        } catch (Exception error) {
+            DiagnosticLog.error(DiagnosticLog.Area.OPEN_METEO, error);
+            throw error;
         } finally {
             connection.disconnect();
         }

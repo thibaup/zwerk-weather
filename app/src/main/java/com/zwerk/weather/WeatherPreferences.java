@@ -6,10 +6,20 @@ import android.content.SharedPreferences;
 final class WeatherPreferences {
     static final String PREFS_NAME = "WEATHER_UI";
     static final String PREF_TILE_TRANSPARENCY = "tile_transparency";
-    static final int DEFAULT_TILE_TRANSPARENCY = 70;
+    static final int DEFAULT_TILE_TRANSPARENCY = 60;
+    static final int TILE_PALETTE_TRANSPARENCY = 70;
     static final String PREF_SHOW_YESTERDAY = "show_yesterday";
-    static final String PREF_COMBINED_FORECAST = "combined_forecast_mode";
-    static final String PREF_COMBINED_PRECIP_STYLE = "combined_precip_style";
+    static final String PREF_PRECIPITATION_PAGE = "precipitation_page_enabled";
+    static final boolean DEFAULT_PRECIPITATION_PAGE = true;
+    static final String PREF_ANIMATION_PERFORMANCE = "animation_performance";
+    static final String ANIM_PERF_HIGH = "high";
+    static final String ANIM_PERF_BALANCED = "balanced";
+    static final String ANIM_PERF_BATTERY = "battery";
+    static final String PREF_SKY_RENDER_QUALITY = "sky_render_quality";
+    static final String SKY_QUALITY_HIGH = "high";
+    static final String SKY_QUALITY_MEDIUM = "medium";
+    static final String SKY_QUALITY_LOW = "low";
+    static final float DEFAULT_SKY_RENDER_SCALE = 0.5f;
     static final String PREF_PRECIPITATION_UNIT = "precipitation_unit";
     static final String PRECIP_MM = "mm";
     static final String PRECIP_IN = "in";
@@ -74,6 +84,46 @@ final class WeatherPreferences {
         return preferences.getBoolean("weather_animations", true);
     }
 
+    String animationPerformance() {
+        String value = preferences.getString(PREF_ANIMATION_PERFORMANCE, ANIM_PERF_HIGH);
+        if (ANIM_PERF_BALANCED.equals(value) || ANIM_PERF_BATTERY.equals(value)) return value;
+        return ANIM_PERF_HIGH;
+    }
+
+    long animationFrameIntervalMs() {
+        String mode = animationPerformance();
+        if (ANIM_PERF_BATTERY.equals(mode)) return 50L;
+        if (ANIM_PERF_BALANCED.equals(mode)) return 33L;
+        return 0L;
+    }
+
+    String skyRenderQuality() {
+        return normalizeSkyRenderQuality(
+                preferences.getString(PREF_SKY_RENDER_QUALITY, SKY_QUALITY_MEDIUM));
+    }
+
+    float skyRenderScale() {
+        return skyRenderScaleFor(skyRenderQuality());
+    }
+
+    static String normalizeSkyRenderQuality(String value) {
+        if (SKY_QUALITY_HIGH.equals(value) || SKY_QUALITY_LOW.equals(value)) return value;
+        return SKY_QUALITY_MEDIUM;
+    }
+
+    static float skyRenderScaleFor(String quality) {
+        if (SKY_QUALITY_HIGH.equals(quality)) return 1.0f;
+        if (SKY_QUALITY_LOW.equals(quality)) return 0.25f;
+        return DEFAULT_SKY_RENDER_SCALE;
+    }
+
+    static int scaledDimension(int size, float scale) {
+        if (size <= 0) return 0;
+        if (scale >= 0.999f) return size;
+        float clamped = Math.max(0.25f, Math.min(1f, scale));
+        return Math.max(1, Math.round(size * clamped));
+    }
+
     boolean airQualityEnabled() {
         return preferences.getBoolean("google_air_quality_enabled", true);
     }
@@ -86,14 +136,8 @@ final class WeatherPreferences {
         return preferences.getBoolean(PREF_SHOW_YESTERDAY, false);
     }
 
-    boolean combinedForecastMode() {
-        return preferences.getBoolean(PREF_COMBINED_FORECAST, false);
-    }
-
-    String combinedPrecipitationStyle() {
-        return CombinedForecastData.normalizePrecipitationStyle(
-                preferences.getString(PREF_COMBINED_PRECIP_STYLE,
-                        CombinedForecastData.PRECIP_STYLE_LINE));
+    boolean precipitationPageEnabled() {
+        return preferences.getBoolean(PREF_PRECIPITATION_PAGE, DEFAULT_PRECIPITATION_PAGE);
     }
 
     int tileTransparency() {
@@ -121,12 +165,12 @@ final class WeatherPreferences {
     static int surfaceColor(int color, int transparency) {
         int base = color >>> 24;
         int value = Math.max(0, Math.min(100, transparency));
-        // Preserve each scene's existing gradient at the default; both ends reach
+        // Preserve each scene's base gradient at the palette reference; both ends reach
         // fully opaque at 0 and fully transparent at 100.
-        int alpha = value <= DEFAULT_TILE_TRANSPARENCY
+        int alpha = value <= TILE_PALETTE_TRANSPARENCY
                 ? Math.round(base + (255 - base)
-                        * (DEFAULT_TILE_TRANSPARENCY - value) / (float) DEFAULT_TILE_TRANSPARENCY)
-                : Math.round(base * (100 - value) / (float) (100 - DEFAULT_TILE_TRANSPARENCY));
+                        * (TILE_PALETTE_TRANSPARENCY - value) / (float) TILE_PALETTE_TRANSPARENCY)
+                : Math.round(base * (100 - value) / (float) (100 - TILE_PALETTE_TRANSPARENCY));
         return (color & 0x00ffffff) | (alpha << 24);
     }
 

@@ -7,6 +7,7 @@ See the [main README](../README.md) for features and screenshots. These notes co
 - Android 9 or newer (API 28+).
 - Open-Meteo needs no API key for noncommercial use. Paid plans can use an optional customer key.
 - Google Weather requires a Google Cloud project with billing enabled and the [Weather API](https://developers.google.com/maps/documentation/weather/get-api-key) enabled. Enable the [Air Quality API](https://developers.google.com/maps/documentation/air-quality/get-api-key) and [Pollen API](https://developers.google.com/maps/documentation/pollen/get-api-key) only if you want those optional tiles.
+- OpenWeather One Call 4.0 requires an OpenWeather API key with a One Call subscription. You can save multiple API keys per provider in Settings with automatic failover when a limit is reached.
 
 For Google Weather, create an API key in **APIs & Services → Credentials** and restrict it to the enabled APIs. If you add an Android application restriction, use package `com.zwerk.weather` and the signing-certificate SHA-1 shown in the app's setup/help screen. Paste the key into Zwerk Weather during setup.
 
@@ -46,7 +47,7 @@ The Android workflow runs the standalone forecast checks before building and lin
 To install the existing release APK with ADB:
 
 ```powershell
-adb install -r .\Zwerk-Weather-1.5.1.apk
+adb install -r .\Zwerk-Weather-2.0.0.apk
 ```
 
 The app checks GitHub Releases automatically. You can also use **Check for updates** in Settings.

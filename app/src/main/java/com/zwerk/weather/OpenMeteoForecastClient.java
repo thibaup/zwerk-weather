@@ -118,13 +118,13 @@ final class OpenMeteoForecastClient {
         append(url, "temperature_unit", "celsius");
         append(url, "wind_speed_unit", "kmh");
         append(url, "precipitation_unit", "mm");
-        append(url, "timeformat", "iso8601");
+        append(url, "timeformat", "unixtime");
         append(url, "timezone", "auto");
         append(url, "forecast_days", "10");
         append(url, "forecast_hours", Integer.toString(HOURLY_FORECAST_STEPS));
 
-        JSONObject raw = requestJson(context, url.toString(), "forecast",
-                OpenMeteoRequestBudgetManager.Category.FORECAST);
+        JSONObject raw = requestJsonWithKeyPool(context, url.toString(), "forecast",
+                OpenMeteoRequestBudgetManager.Category.FORECAST, paidApiKey);
         ResponseClock clock = responseClock(raw);
         JSONObject metadata = forecastMetadata(model, endpoint, raw);
         metadata.put("requestedForecastDays", 10);
@@ -163,12 +163,12 @@ final class OpenMeteoForecastClient {
         append(url, "temperature_unit", "celsius");
         append(url, "wind_speed_unit", "kmh");
         append(url, "precipitation_unit", "mm");
-        append(url, "timeformat", "iso8601");
+        append(url, "timeformat", "unixtime");
         append(url, "timezone", "auto");
         append(url, "forecast_minutely_15", Integer.toString(MINUTE_FORECAST_STEPS));
 
-        JSONObject raw = requestJson(context, url.toString(), "15-minute forecast",
-                OpenMeteoRequestBudgetManager.Category.PRECIPITATION);
+        JSONObject raw = requestJsonWithKeyPool(context, url.toString(), "15-minute forecast",
+                OpenMeteoRequestBudgetManager.Category.PRECIPITATION, paidApiKey);
         ResponseClock clock = responseClock(raw);
         JSONObject source = raw.optJSONObject("minutely_15");
 
@@ -197,6 +197,8 @@ final class OpenMeteoForecastClient {
         JSONArray times = source.optJSONArray("time");
         if (times == null) return out;
 
+        JSONObject hourly = raw.optJSONObject("hourly");
+        long[] hourEnds = parseHourEnds(hourly, clock);
         Instant firstStart = null;
         Instant lastEnd = null;
         for (int i = 0; i < times.length(); i++) {
@@ -211,7 +213,7 @@ final class OpenMeteoForecastClient {
             Double rainMm = numberAt(source, "rain", i);
             Double showersMm = numberAt(source, "showers", i);
             Double snowfallCm = numberAt(source, "snowfall", i);
-            Double probabilityValue = precedingHourlyProbability(raw.optJSONObject("hourly"), end, clock);
+            Double probabilityValue = precedingHourlyProbability(hourly, hourEnds, end);
             Integer code = integerAt(source, "weather_code", i);
             if (qpfMm == null && probabilityValue == null && code == null) continue;
 
@@ -250,8 +252,8 @@ final class OpenMeteoForecastClient {
         return out;
     }
 
-    private static Double precedingHourlyProbability(JSONObject hourly, Instant intervalEnd, ResponseClock clock) {
-        if (hourly == null || intervalEnd == null) return null;
+    private static long[] parseHourEnds(JSONObject hourly, ResponseClock clock) {
+        if (hourly == null) return null;
         JSONArray times = hourly.optJSONArray("time");
         if (times == null) return null;
         long[] hourEnds = new long[times.length()];
@@ -259,13 +261,21 @@ final class OpenMeteoForecastClient {
             Instant hourEnd = localTimestampToInstant(stringAt(times, i), clock);
             hourEnds[i] = hourEnd == null ? Long.MIN_VALUE : hourEnd.toEpochMilli();
         }
+        return hourEnds;
+    }
+
+    private static Double precedingHourlyProbability(JSONObject hourly, long[] hourEnds, Instant intervalEnd) {
+        if (hourly == null || hourEnds == null || intervalEnd == null) return null;
         int index = PrecipitationWindow.precedingProbabilityIndex(hourEnds, intervalEnd.toEpochMilli());
         return index < 0 ? null : numberAt(hourly, "precipitation_probability", index);
     }
 
-    /** Keep cached and displayed Open-Meteo hours anchored to the live clock. */
+    /** Keep cached and displayed Open-Meteo and OpenWeather hours anchored to the live clock. */
     static boolean pruneElapsedHourly(JSONObject hourly, Instant now) {
-        if (hourly == null || !hourly.has(META_KEY) || now == null) return false;
+        if (hourly == null || (!hourly.has(META_KEY) && !hourly.has(OpenWeatherClient.META_KEY))
+                || now == null) {
+            return false;
+        }
         JSONArray hours = hourly.optJSONArray("forecastHours");
         if (hours == null) return false;
         boolean changed = false;
@@ -364,9 +374,9 @@ final class OpenMeteoForecastClient {
             if (times != null) {
                 for (int i = 0; i < times.length(); i++) {
                     String localTime = stringAt(times, i);
-                    LocalDateTime local = parseLocalDateTime(localTime);
                     Instant start = localTimestampToInstant(localTime, clock);
-                    if (local == null || start == null) continue;
+                    if (start == null) continue;
+                    LocalDateTime local = LocalDateTime.ofInstant(start, clock.zone);
 
                     Instant end = nextHourlyBoundary(times, i, start, clock);
                     if (end == null || !end.isAfter(start)) end = start.plus(Duration.ofHours(1));
@@ -454,7 +464,7 @@ final class OpenMeteoForecastClient {
 
         for (int i = 0; i < times.length(); i++) {
             String dateText = stringAt(times, i);
-            LocalDate date = parseLocalDate(dateText);
+            LocalDate date = parseApiDate(dateText, clock);
             if (date == null) continue;
             if (numberAt(source, "temperature_2m_max", i) == null
                     && numberAt(source, "temperature_2m_min", i) == null
@@ -514,8 +524,8 @@ final class OpenMeteoForecastClient {
             }
             if (moonEvents.length() > 0) day.put("moonEvents", moonEvents);
 
-            PeriodAggregate daytime = aggregatePeriod(hourlySource, date, true);
-            PeriodAggregate nighttime = aggregatePeriod(hourlySource, date, false);
+            PeriodAggregate daytime = aggregatePeriod(hourlySource, date, true, clock);
+            PeriodAggregate nighttime = aggregatePeriod(hourlySource, date, false, clock);
             JSONObject dayForecast = periodForecast(daytime, true);
             JSONObject nightForecast = periodForecast(nighttime, false);
             if (dayForecast.length() > 1) day.put("daytimeForecast", dayForecast);
@@ -526,7 +536,8 @@ final class OpenMeteoForecastClient {
         return out;
     }
 
-    private static PeriodAggregate aggregatePeriod(JSONObject hourly, LocalDate date, boolean daytime) {
+    private static PeriodAggregate aggregatePeriod(
+            JSONObject hourly, LocalDate date, boolean daytime, ResponseClock clock) {
         PeriodAggregate aggregate = new PeriodAggregate();
         if (hourly == null || date == null) return aggregate;
         JSONArray times = hourly.optJSONArray("time");
@@ -534,7 +545,9 @@ final class OpenMeteoForecastClient {
 
         int count = times.length();
         for (int i = 0; i < count; i++) {
-            LocalDateTime local = parseLocalDateTime(stringAt(times, i));
+            Instant timestamp = localTimestampToInstant(stringAt(times, i), clock);
+            LocalDateTime local = timestamp == null ? null
+                    : LocalDateTime.ofInstant(timestamp, clock.zone);
             if (local == null || !date.equals(local.toLocalDate())) continue;
             Double isDay = numberAt(hourly, "is_day", i);
             if (isDay == null || (isDay >= 0.5d) != daytime) continue;
@@ -809,16 +822,32 @@ final class OpenMeteoForecastClient {
     }
 
     private static Instant localTimestampToInstant(String value, ResponseClock clock) {
-        LocalDateTime local = parseLocalDateTime(value);
-        if (local == null || clock == null) return null;
+        if (value == null || clock == null) return null;
+        String text = value.trim();
+        if (text.isEmpty() || "null".equalsIgnoreCase(text)) return null;
+        try {
+            // Open-Meteo unixtime values are seconds since the UTC epoch.
+            return Instant.ofEpochSecond(Long.parseLong(text));
+        } catch (Exception notUnixTime) { }
+        LocalDateTime local = parseLocalDateTime(text);
+        if (local == null) return null;
         try {
             return local.atZone(clock.zone).toInstant();
         } catch (Exception ignored) {
-            try {
-                return local.toInstant(ZoneOffset.ofTotalSeconds(clock.utcOffsetSeconds));
-            } catch (Exception ignoredAgain) {
-                return null;
-            }
+            try { return local.toInstant(ZoneOffset.ofTotalSeconds(clock.utcOffsetSeconds)); }
+            catch (Exception ignoredAgain) { return null; }
+        }
+    }
+
+    private static LocalDate parseApiDate(String value, ResponseClock clock) {
+        if (value == null) return null;
+        try {
+            // Daily epoch values encode calendar midnight using the response's fixed offset.
+            // Decode the date first, then build each day's interval in the actual time zone.
+            return Instant.ofEpochSecond(Long.parseLong(value.trim()))
+                    .atOffset(ZoneOffset.ofTotalSeconds(clock.utcOffsetSeconds)).toLocalDate();
+        } catch (java.time.DateTimeException | NumberFormatException ignored) {
+            return parseLocalDate(value);
         }
     }
 
@@ -1078,10 +1107,58 @@ final class OpenMeteoForecastClient {
         url.append(URLEncoder.encode(value, StandardCharsets.UTF_8.name()));
     }
 
+    private static JSONObject requestJsonWithKeyPool(Context context, String address, String kind,
+            OpenMeteoRequestBudgetManager.Category category, String initialKey) throws Exception {
+        String primaryKey = initialKey == null ? "" : initialKey.trim();
+        if (primaryKey.isEmpty()) {
+            return requestJson(context, address, kind, category, "");
+        }
+        java.util.List<ApiKeyPool.KeyEntry> candidates =
+                ApiKeyPool.orderedCandidates(context, ApiKeyPool.Provider.OPEN_METEO);
+        if (candidates.size() <= 1) {
+            return requestJson(context, address, kind, category, primaryKey);
+        }
+        String encodedPrimary = URLEncoder.encode(primaryKey, StandardCharsets.UTF_8.name());
+        Exception lastFailure = null;
+        for (ApiKeyPool.KeyEntry entry : candidates) {
+            if (GoogleWeatherQuota.isServerCoolingDownAnyProvider(context, "om", entry.value)
+                    || !OpenMeteoRequestBudgetManager.hasCapacityForKey(context, entry.value)) {
+                continue;
+            }
+            String candidateAddress = address.replace(
+                    "apikey=" + encodedPrimary,
+                    "apikey=" + URLEncoder.encode(entry.value, StandardCharsets.UTF_8.name()));
+            try {
+                JSONObject res = requestJson(context, candidateAddress, kind, category, entry.value);
+                if (!entry.value.equals(primaryKey)) {
+                    ApiKeyPool.setActiveKey(context, ApiKeyPool.Provider.OPEN_METEO, entry.id);
+                }
+                return res;
+            } catch (QuotaHttpException limited) {
+                GoogleWeatherQuota.recordServerLimitForProvider(
+                        context, "om", entry.value, limited.retryAfter);
+                lastFailure = limited.cause;
+            }
+        }
+        if (lastFailure != null) throw lastFailure;
+        throw new IOException("Open-Meteo request limit reached");
+    }
+
+    private static final class QuotaHttpException extends Exception {
+        final String retryAfter;
+        final IOException cause;
+
+        QuotaHttpException(String retryAfter, IOException cause) {
+            super(cause.getMessage(), cause);
+            this.retryAfter = retryAfter;
+            this.cause = cause;
+        }
+    }
+
     private static JSONObject requestJson(Context context, String address, String kind,
-            OpenMeteoRequestBudgetManager.Category category) throws Exception {
+            OpenMeteoRequestBudgetManager.Category category, String apiKey) throws Exception {
         OpenMeteoRequestBudgetManager.Decision budget =
-                OpenMeteoRequestBudgetManager.tryAcquire(context, category);
+                OpenMeteoRequestBudgetManager.tryAcquireForKey(context, category, apiKey);
         if (!budget.allowed) {
             DiagnosticLog.event(DiagnosticLog.Area.OPEN_METEO, DiagnosticLog.Event.REQUEST_LIMIT);
             throw new IOException(budget.message);
@@ -1113,7 +1190,11 @@ final class OpenMeteoForecastClient {
                 String reason = serviceReason(body);
                 String message = "Open-Meteo " + kind + " request failed (HTTP " + status + ")";
                 if (!reason.isEmpty()) message += ": " + reason;
-                throw new IOException(message);
+                IOException failure = new IOException(message);
+                if (status == 429 && apiKey != null && !apiKey.isEmpty()) {
+                    throw new QuotaHttpException(connection.getHeaderField("Retry-After"), failure);
+                }
+                throw failure;
             }
             if (body.trim().isEmpty()) {
                 throw new IOException("Open-Meteo " + kind + " returned an empty response");

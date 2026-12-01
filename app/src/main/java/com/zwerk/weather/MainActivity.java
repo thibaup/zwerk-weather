@@ -12,14 +12,13 @@ import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
-import android.location.Address;
-import android.location.Geocoder;
 import android.location.Location;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.text.InputType;
 import android.text.SpannableString;
 import android.text.Spanned;
@@ -45,14 +44,9 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import android.system.Os;
 
 import org.json.JSONObject;
 
-import java.io.File;
-import java.io.FileOutputStream;
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.List;
@@ -71,6 +65,7 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
     private static final int PAGE_SETTINGS = 4;
     private static final String PREF_SUPPORT_FIRST_OPEN = "support_first_open_at";
     private static final String PREF_SUPPORT_LAUNCH_COUNT = "support_launch_count";
+    private static final long PLACE_NAME_RETRY_MILLIS = 30_000L;
     private static final long SUPPORT_PROMPT_DELAY_MILLIS = 3L * 24L * 60L * 60L * 1000L;
     private final Handler supportPromptHandler = new Handler(Looper.getMainLooper());
     private final Runnable supportPromptTask = this::showSupportPromptIfEligible;
@@ -96,11 +91,15 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
     private Intent pendingSettingsAction;
     private boolean precipitationPageEnabled;
     private boolean radarPageEnabled;
-    private boolean combinedForecastEnabled;
     private boolean radarFullscreen;
     private LinearLayout cityIndicatorRow;
     private int selectedForecastPage = PAGE_OVERVIEW;
     private int transitionTargetPage = PAGE_OVERVIEW;
+    private boolean activityPaused;
+    private DevicePlaceNameLookup devicePlaceNames;
+    private PlaceNameScope lastPlaceNameAttempt;
+    private long lastPlaceNameAttemptAt;
+
     private final android.graphics.Rect systemBarInsets = new android.graphics.Rect();
     private boolean radarRefreshIndicatorActive;
     private boolean precipitationRefreshIndicatorActive;
@@ -109,7 +108,9 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
     private View modeSwitchThumb;
     private ValueAnimator modeSwitchAnimator;
     private float modeSwitchProgress;
-    private static final long STATUS_AGE_REFRESH_INTERVAL_MILLIS = 15_000L;
+    private static final long STATUS_AGE_REFRESH_INTERVAL_MILLIS = 60_000L;
+    private int activeModalSheets;
+    private float forecastSheetBackdropReveal;
     private final Handler statusAgeHandler = new Handler(Looper.getMainLooper());
     private boolean statusAgeRefreshRunning;
     private final Runnable statusAgeRefresh = new Runnable() {
@@ -120,6 +121,7 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
             }
             if (radarPageView != null && selectedForecastPage == PAGE_RADAR) {
                 radarPageView.updateMapTheme();
+                radarPageView.refreshStatusLabel();
             }
             if (statusShowsDataAge()) notifyActiveForecastStatusChanged();
             statusAgeHandler.postDelayed(this, STATUS_AGE_REFRESH_INTERVAL_MILLIS);
@@ -143,11 +145,9 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
         boolean widgetPrecipitationRequested = consumeWidgetPrecipitationIntent(getIntent());
         boolean widgetForecastRequested = consumeWidgetForecastIntent(getIntent());
         forceNextWeatherLoad |= widgetRefreshRequested;
-        precipitationPageEnabled = getSharedPreferences(UI_PREFS, MODE_PRIVATE)
-                .getBoolean(SettingsActivity.PREF_PRECIPITATION_PAGE, true);
+        precipitationPageEnabled = weatherPreferences.precipitationPageEnabled();
         radarPageEnabled = getSharedPreferences(UI_PREFS, MODE_PRIVATE)
                 .getBoolean(SettingsActivity.PREF_RADAR_PAGE, true);
-        combinedForecastEnabled = weatherPreferences.combinedForecastMode();
         configureWindow();
         locationRefreshCoordinator = new DeviceLocationRefreshCoordinator(this, LOCATION_REQUEST, this);
 
@@ -171,37 +171,31 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
         }
         activeTemperatureUnit = temperatureUnitPreference();
         cleanupForecastCaches();
-        cleanupMinuteForecastCaches();
         cleanupOptionalCaches();
 
         restoredSettingsState = state == null ? null : state.getBundle("settings_screen");
         buildShell();
         if (state != null && !widgetRefreshRequested && widgetCity == null) {
             int restoredPage = state.getInt("selected_page", PAGE_OVERVIEW);
-            selectedForecastPage = forecastPageEnabled(restoredPage)
-                    ? restoredPage
-                    : (restoredPage == PAGE_PRECIPITATION && combinedForecastEnabled
-                            ? PAGE_DAILY : PAGE_OVERVIEW);
+            selectedForecastPage = forecastPageEnabled(restoredPage) ? restoredPage : PAGE_OVERVIEW;
+            precipitationMode = selectedForecastPage == PAGE_PRECIPITATION;
             activePageContent = activeForecastPageContent();
             forecastSwipeLayout.resetPagePositions();
             updateForecastModeButtons();
         }
-        updateSkyScenePaused();
+        updateWeatherPauseState();
         if (Build.VERSION.SDK_INT >= 33) MainBackNavigation.register(this, this::handleMainBack);
         content.postDelayed(() -> UpdateChecker.checkForUpdates(this, false), 1800L);
-        if (!OpenMeteoConfig.isOpenMeteo(this) && !hasConfiguredApiKey()) {
-            status.setText(UiTranslations.text(this, "Google API key required"));
+        if (!hasConfiguredActiveProviderKey()) {
+            status.setText(UiTranslations.text(this, OpenMeteoConfig.isOpenWeather(this)
+                    ? "OpenWeather API key required" : "Google API key required"));
             progress.setVisibility(View.GONE);
             showApiKeySetupDialog();
             return;
         }
         continueStartupAfterApiKey();
         if (widgetPrecipitationRequested) {
-            if (combinedForecastEnabled) {
-                switchForecastMode(PAGE_DAILY);
-                forecastSwipeLayout.resetPagePositions();
-                openCombinedTodaySixHours();
-            } else if (precipitationPageEnabled) {
+            if (precipitationPageEnabled) {
                 switchForecastMode(PAGE_PRECIPITATION);
                 forecastSwipeLayout.resetPagePositions();
             }
@@ -218,19 +212,18 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
         boolean changedCity = widgetCity != null && !widgetCity.id.equals(selectedLocationId)
                 && CityManagerActivity.selectLocation(this, widgetCity.id);
         if (changedCity) {
+            suppressNextResumeWeatherLoad = true;
             applySelectedLocationResult(new Intent()
                     .putExtra(CityManagerActivity.EXTRA_LOCATION_ID, widgetCity.id)
                     .putExtra(CityManagerActivity.EXTRA_LOCATION_NAME, widgetCity.name)
                     .putExtra(CityManagerActivity.EXTRA_LATITUDE, widgetCity.lat)
                     .putExtra(CityManagerActivity.EXTRA_LONGITUDE, widgetCity.lon));
+        } else if (widgetCity != null) {
+            suppressNextResumeWeatherLoad = true;
         }
         if (consumeWidgetPrecipitationIntent(intent)) {
-            if (combinedForecastEnabled) {
-                cancelForecastSwipe();
-                switchForecastMode(PAGE_DAILY);
-                forecastSwipeLayout.resetPagePositions();
-                openCombinedTodaySixHours();
-            } else if (precipitationPageEnabled) {
+            suppressNextResumeWeatherLoad = true;
+            if (precipitationPageEnabled) {
                 cancelForecastSwipe();
                 switchForecastMode(PAGE_PRECIPITATION);
                 forecastSwipeLayout.resetPagePositions();
@@ -238,6 +231,7 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
             return;
         }
         if (consumeWidgetForecastIntent(intent)) {
+            suppressNextResumeWeatherLoad = true;
             cancelForecastSwipe();
             rerenderDailyPage();
             switchForecastMode(PAGE_DAILY);
@@ -252,7 +246,7 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
         cancelForecastSwipe();
         switchForecastMode(PAGE_OVERVIEW);
         forecastSwipeLayout.resetPagePositions();
-        if (!OpenMeteoConfig.isOpenMeteo(this) && !hasConfiguredApiKey()) {
+        if (!hasConfiguredActiveProviderKey()) {
             forceNextWeatherLoad = true;
             showApiKeySetupDialog();
         } else if (!changedCity) {
@@ -308,6 +302,9 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
     void buildShell() {
         skyLayout = new SkyLayout(this);
         SkyLayout root = skyLayout;
+        if (weatherPreferences != null) {
+            skyLayout.setAnimationFrameIntervalMs(weatherPreferences.animationFrameIntervalMs());
+        }
 
         mainScroll = new RefreshScrollView(this);
         RefreshScrollView scroll = mainScroll;
@@ -319,20 +316,39 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
         scroll.setOnScrollChangeListener((v, scrollX, scrollY, oldScrollX, oldScrollY) -> {
             if (headerGlass != null) headerGlass.requestBlurRefresh();
             if (bottomGlass != null) bottomGlass.requestBlurRefresh();
-            updateOverviewBackgroundBlur(scrollY);
+            updateWeatherBackgroundBlur(scrollY);
+            if (tileWeatherOverlay != null && tileWeatherOverlay.getVisibility() == View.VISIBLE) {
+                tileWeatherOverlay.invalidate();
+            }
         });
         scroll.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             if (b - t != ob - ot && forecastPageHost != null) forecastPageHost.requestLayout();
         });
 
+        GlassSourceScrollView.OverlayHost scrollContentContainer =
+                new GlassSourceScrollView.OverlayHost(this);
+        scrollContentContainer.setClipChildren(false);
+        scrollContentContainer.setClipToPadding(false);
+
         content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        scroll.addView(content, new ScrollView.LayoutParams(-1, -2));
+        scrollContentContainer.addView(content, new FrameLayout.LayoutParams(-1, -2));
+
+        tileWeatherOverlay = new TileWeatherOverlayView(this, scrollContentContainer, scroll);
+        if (weatherPreferences != null) {
+            tileWeatherOverlay.setAnimationFrameIntervalMs(weatherPreferences.animationFrameIntervalMs());
+        }
+        scrollContentContainer.setOverlayChild(tileWeatherOverlay);
+        scroll.setOverlayHost(scrollContentContainer);
+        scrollContentContainer.addView(tileWeatherOverlay, new FrameLayout.LayoutParams(-1, -1));
+
+        scroll.addView(scrollContentContainer, new ScrollView.LayoutParams(-1, -2));
         forecastSwipeLayout = new ForecastSwipeLayout(this);
         forecastSwipeLayout.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
         root.addView(forecastSwipeLayout, new FrameLayout.LayoutParams(-1, -1));
 
         headerGlass = new HeaderGlassView(this, scroll);
+        headerGlass.setOemBlurStateListener(this::updateOverviewOverScrollPolicy);
         headerGlass.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         headerGlass.setClickable(false);
         headerGlass.setFocusable(false);
@@ -386,12 +402,6 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
         dotsLp.topMargin = dp(2);
         locationArea.addView(cityIndicatorRow, dotsLp);
 
-        previewSubtitle = text("", 10, true, Color.argb(220, 255, 255, 255));
-        previewSubtitle.setSingleLine(true);
-        previewSubtitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        previewSubtitle.setGravity(Gravity.CENTER_VERTICAL);
-        previewSubtitle.setVisibility(View.GONE);
-        locationArea.addView(previewSubtitle, new LinearLayout.LayoutParams(-1, dp(17)));
         makeChildrenUnimportant(locationArea);
         toolbar.addView(locationArea, new LinearLayout.LayoutParams(0, dp(52), 1));
 
@@ -484,7 +494,7 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
         applyPageInsets(systemBarInsets);
         notifyActiveForecastStatusChanged();
         content.addView(forecastPageHost, new LinearLayout.LayoutParams(-1, -2));
-        updatePreviewSubtitle();
+        updateLocationAccessibility();
         updateCityPageIndicatorDots();
     }
 
@@ -686,24 +696,58 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
         }
     }
 
-    private void updateSkyScenePaused() {
-        if (skyLayout != null) {
-            skyLayout.setScenePaused(selectedForecastPage == PAGE_RADAR
-                    || selectedForecastPage == PAGE_SETTINGS);
-        }
+    @Override
+    void setModalSheetVisible(boolean visible) {
+        activeModalSheets = Math.max(0, activeModalSheets + (visible ? 1 : -1));
+        updateWeatherPauseState();
     }
 
     @Override
-    void updatePreviewSubtitle() {
-        super.updatePreviewSubtitle();
-        updateCityPageIndicatorDots();
+    void setForecastSheetBackdropReveal(float reveal) {
+        if (forecastSheetBackdropReveal == reveal) return;
+        boolean wasRevealing = forecastSheetBackdropReveal > 0f;
+        forecastSheetBackdropReveal = reveal;
+        if (wasRevealing != (reveal > 0f)) {
+            updateWeatherPauseState();
+        } else if (skyLayout != null && isForecastDaySheetShowing()) {
+            skyLayout.setSceneParticleOpacity(reveal);
+        }
+    }
+
+    private boolean isModalPausedForWeather() {
+        boolean forecastSheetShowing = isForecastDaySheetShowing();
+        boolean revealingForecast = forecastSheetShowing && forecastSheetBackdropReveal > 0f;
+        return activeModalSheets > (revealingForecast ? 1 : 0);
+    }
+
+    private void updateWeatherPauseState() {
+        boolean forecastSheetShowing = isForecastDaySheetShowing();
+        boolean modalPaused = isModalPausedForWeather();
+        if (skyLayout != null) {
+            skyLayout.setSceneParticleOpacity(forecastSheetShowing ? forecastSheetBackdropReveal : 1f);
+            skyLayout.setScenePaused(activityPaused || modalPaused || selectedForecastPage == PAGE_RADAR);
+        }
+        updateTileWeatherPauseState();
+    }
+
+    private void updateTileWeatherPauseState() {
+        if (tileWeatherOverlay == null) return;
+        tileWeatherOverlay.setForecastPageActive(
+                selectedForecastPage == PAGE_DAILY || transitionTargetPage == PAGE_DAILY);
+        boolean currentHasTiles = selectedForecastPage <= PAGE_PRECIPITATION;
+        boolean targetHasTiles = transitionTargetPage <= PAGE_PRECIPITATION;
+        View weatherPage = currentHasTiles == targetHasTiles ? null
+                : forecastPage(currentHasTiles ? selectedForecastPage : transitionTargetPage);
+        tileWeatherOverlay.setTransitionClipPage(weatherPage);
+        tileWeatherOverlay.setPaused(
+                activityPaused || isModalPausedForWeather() || (!currentHasTiles && !targetHasTiles));
     }
 
     private void updateCityPageIndicatorDots() {
         if (cityIndicatorRow == null) return;
         List<CityManagerActivity.LocationSnapshot> saved =
                 CityManagerActivity.getStoredLocations(this);
-        if (forecastPreview.isPreviewing() || saved.size() < 2) {
+        if (saved.size() < 2) {
             cityIndicatorRow.removeAllViews();
             cityIndicatorRow.setVisibility(View.GONE);
             return;
@@ -788,7 +832,7 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
 
     private boolean forecastPageEnabled(int page) {
         return page == PAGE_OVERVIEW || page == PAGE_DAILY || page == PAGE_SETTINGS
-                || page == PAGE_PRECIPITATION && precipitationPageEnabled && !combinedForecastEnabled
+                || page == PAGE_PRECIPITATION && precipitationPageEnabled
                 || page == PAGE_RADAR && radarPageEnabled;
     }
 
@@ -1033,6 +1077,7 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
                         adjacent.setVisibility(View.INVISIBLE);
                         ((ForecastPageHost) forecastPageHost).setTransitioning(false);
                         transitionTargetPage = selectedForecastPage;
+                        updateTileWeatherPauseState();
                         settling = false;
                         setModeSwitchProgress(forecastPagePosition(selectedForecastPage));
                         resetForecastGlassCaptures();
@@ -1062,6 +1107,7 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
             current.setAlpha(1f);
             adjacent.setTranslationX(targetPage > selectedForecastPage ? width : -width);
             adjacent.setAlpha(0.88f);
+            updateTileWeatherPauseState();
             resetForecastGlassCaptures();
         }
 
@@ -1104,6 +1150,7 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
             }
             ((ForecastPageHost) forecastPageHost).setTransitioning(false);
             transitionTargetPage = targetPage;
+            updateTileWeatherPauseState();
             setModeSwitchProgress(forecastPagePosition(targetPage));
             settling = false;
             resetForecastGlassCaptures();
@@ -1123,6 +1170,7 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
             }
             ((ForecastPageHost) forecastPageHost).setTransitioning(false);
             transitionTargetPage = selectedForecastPage;
+            updateTileWeatherPauseState();
             setModeSwitchProgress(forecastPagePosition(selectedForecastPage));
             resetForecastGlassCaptures();
         }
@@ -1243,8 +1291,7 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
     void updateForecastModeButtons() {
         if (headerGlass != null) headerGlass.setVisibility(
                 selectedForecastPage == PAGE_RADAR ? View.GONE : View.VISIBLE);
-        if (mainScroll != null) mainScroll.setOverScrollMode(selectedForecastPage == PAGE_RADAR
-                ? View.OVER_SCROLL_NEVER : View.OVER_SCROLL_ALWAYS);
+        updateOverviewOverScrollPolicy();
         selectNavigationItem(overviewModeButton, selectedForecastPage == PAGE_OVERVIEW, "Overview forecast view");
         selectNavigationItem(dailyModeTab, selectedForecastPage == PAGE_DAILY, "Multi-day forecast");
         selectNavigationItem(precipitationModeButton, selectedForecastPage == PAGE_PRECIPITATION, "Minute precipitation view");
@@ -1254,7 +1301,10 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
     }
 
     private void resetForecastGlassCaptures() {
-        if (mainScroll != null) mainScroll.invalidate();
+        if (mainScroll != null) {
+            mainScroll.markGlassContentDirty();
+            mainScroll.invalidate();
+        }
         if (headerGlass != null) headerGlass.resetBackdropCapture();
         if (bottomGlass != null) bottomGlass.resetBackdropCapture();
     }
@@ -1264,26 +1314,47 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
         if (bottomGlass != null) bottomGlass.requestBlurRefresh();
     }
 
-    private void updateOverviewBackgroundBlur(int scrollY) {
+    private void updateWeatherBackgroundBlur(int scrollY) {
         if (skyLayout == null) return;
         float depth = 0f;
         if (selectedForecastPage == PAGE_OVERVIEW
                 || transitionTargetPage == PAGE_OVERVIEW) {
             float scrollDepth = Math.min(1f, Math.max(0, scrollY) / (float) dp(560));
-            float overviewPresence = Math.max(0f,
-                    1f - Math.abs(modeSwitchProgress - forecastPagePosition(PAGE_OVERVIEW)));
-            depth = 0.72f * scrollDepth * overviewPresence;
+            depth = 0.72f * scrollDepth * backgroundPagePresence(PAGE_OVERVIEW);
         }
-        skyLayout.setBackgroundBlurDepth(depth);
+        // Forecast and the separate Rain tab use the same blur throughout a swipe.
+        float forecastPresence = backgroundPagePresence(PAGE_DAILY);
+        if (forecastPageEnabled(PAGE_PRECIPITATION)) {
+            forecastPresence += backgroundPagePresence(PAGE_PRECIPITATION);
+        }
+        skyLayout.setBackgroundBlurDepth(depth + FORECAST_BACKGROUND_BLUR_DEPTH * forecastPresence);
+    }
+
+    private float backgroundPagePresence(int page) {
+        return Math.max(0f, 1f - Math.abs(modeSwitchProgress - forecastPagePosition(page)));
+    }
+
+    private void updateOverviewOverScrollPolicy() {
+        if (mainScroll == null) return;
+        boolean genericHeaderBlur = headerGlass == null || !headerGlass.isOemBackdropBlurActive();
+        boolean suppressOverScroll = selectedForecastPage == PAGE_RADAR
+                || (Build.VERSION.SDK_INT >= 31
+                && selectedForecastPage == PAGE_OVERVIEW && genericHeaderBlur);
+        mainScroll.setOverScrollMode(suppressOverScroll
+                ? View.OVER_SCROLL_NEVER : View.OVER_SCROLL_ALWAYS);
     }
 
     void setModeSwitchProgress(float value) {
         modeSwitchProgress = Math.max(0f,
                 Math.min(enabledForecastPageCount() - 1f, value));
-        updateOverviewBackgroundBlur(mainScroll == null ? 0 : mainScroll.getScrollY());
+        updateWeatherBackgroundBlur(mainScroll == null ? 0 : mainScroll.getScrollY());
         // Both strips follow page properties throughout a swipe or animation,
         // including frames that do not change the ScrollView's layout.
+        if (mainScroll != null) mainScroll.markGlassContentDirty();
         refreshForecastGlassCaptures();
+        if (tileWeatherOverlay != null && tileWeatherOverlay.needsPageScrollSync()) {
+            tileWeatherOverlay.invalidate();
+        }
         if (modeSwitchHolder == null || modeSwitchThumb == null) return;
         int gap = 0;
         int count = enabledForecastPageCount();
@@ -1319,7 +1390,7 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
         }
         modeSwitchAnimator = ValueAnimator.ofFloat(modeSwitchProgress, target);
         modeSwitchAnimator.setDuration(duration);
-        modeSwitchAnimator.addUpdateListener(animator ->
+        AnimationPace.paceAnimator(this, modeSwitchAnimator, forecastSwipeLayout, animator ->
                 setModeSwitchProgress((Float) animator.getAnimatedValue()));
         modeSwitchAnimator.start();
     }
@@ -1334,6 +1405,7 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
 
     void switchForecastMode(int targetPage) {
         if (selectedForecastPage == targetPage) return;
+        if (targetPage != PAGE_DAILY) dismissForecastDaySheet();
         if (targetPage != PAGE_RADAR && (radarFullscreen
                 || (radarPageView != null && radarPageView.isFullscreen()))) {
             if (radarPageView != null) radarPageView.setFullscreen(false);
@@ -1352,8 +1424,11 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
         precipitationMode = targetPage == PAGE_PRECIPITATION;
         activePageContent = activeForecastPageContent();
         moveForecastErrorToPage();
-        if (radarPageView != null) radarPageView.setActive(targetPage == PAGE_RADAR);
-        updateSkyScenePaused();
+        if (radarPageView != null) {
+            radarPageView.setActive(targetPage == PAGE_RADAR);
+            if (targetPage == PAGE_RADAR) radarPageView.refreshStatusLabel();
+        }
+        updateWeatherPauseState();
         if (targetPage == PAGE_SETTINGS) settingsScreen.onShown();
         if (targetPage == PAGE_DAILY) updateDailyHistory();
         notifyActiveForecastStatusChanged();
@@ -1379,26 +1454,15 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
     }
 
     void applyForecastPagePreferences() {
-        boolean nextPrecipitation = getSharedPreferences(UI_PREFS, MODE_PRIVATE)
-                .getBoolean(SettingsActivity.PREF_PRECIPITATION_PAGE, true);
+        boolean nextPrecipitation = weatherPreferences.precipitationPageEnabled();
         boolean nextRadar = getSharedPreferences(UI_PREFS, MODE_PRIVATE)
                 .getBoolean(SettingsActivity.PREF_RADAR_PAGE, true);
-        boolean nextCombined = weatherPreferences.combinedForecastMode();
-        boolean pagesChanged = nextPrecipitation != precipitationPageEnabled
-                || nextRadar != radarPageEnabled
-                || nextCombined != combinedForecastEnabled;
-        boolean combinedChanged = nextCombined != combinedForecastEnabled;
+        if (nextPrecipitation == precipitationPageEnabled && nextRadar == radarPageEnabled) return;
         precipitationPageEnabled = nextPrecipitation;
         radarPageEnabled = nextRadar;
-        combinedForecastEnabled = nextCombined;
-        if (combinedChanged) {
-            rerenderDailyPage();
-        }
-        if (!pagesChanged) return;
         cancelForecastSwipe();
         if (!forecastPageEnabled(selectedForecastPage)) {
-            switchForecastMode(selectedForecastPage == PAGE_PRECIPITATION && combinedForecastEnabled
-                    ? PAGE_DAILY : PAGE_OVERVIEW);
+            switchForecastMode(PAGE_OVERVIEW);
             forecastSwipeLayout.resetPagePositions();
         }
         if (modeSwitchHolder != null) {
@@ -1433,7 +1497,7 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
     void notifyActiveForecastStatusChanged() {
         if (status == null) return;
         if (weatherPageStatus[PAGE_PRECIPITATION] != null) {
-            weatherPageStatus[PAGE_PRECIPITATION].setText(UiTranslations.text(this, minuteForecastStatusLabel()));
+            weatherPageStatus[PAGE_PRECIPITATION].setText(minuteForecastStatusLabel());
         }
         if (selectedForecastPage == PAGE_RADAR) {
             if (radarRefreshIndicatorActive
@@ -1464,7 +1528,10 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
             status.setText(dataAgeLabel(lastCurrentWeather));
         } else if (weatherLoadActive) {
             status.setText(UiTranslations.text(this, OpenMeteoConfig.isOpenMeteo(this)
-                    ? "Loading Open-Meteo forecast…" : "Loading Google Weather data…"));
+                    ? "Loading Open-Meteo forecast…"
+                    : OpenMeteoConfig.isOpenWeather(this)
+                    ? "Loading OpenWeather 4.0 data…"
+                    : "Loading Google Weather data…"));
         } else {
             status.setText(UiTranslations.text(this, "Weather data not loaded"));
         }
@@ -1495,6 +1562,20 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
         }
     }
 
+    void applyAnimationPerformance() {
+        long intervalMs = weatherPreferences == null ? 0L : weatherPreferences.animationFrameIntervalMs();
+        float renderScale = weatherPreferences == null
+                ? WeatherPreferences.DEFAULT_SKY_RENDER_SCALE
+                : weatherPreferences.skyRenderScale();
+        if (skyLayout != null) {
+            skyLayout.setAnimationFrameIntervalMs(intervalMs);
+            skyLayout.setSkyRenderScale(renderScale);
+        }
+        if (tileWeatherOverlay != null) tileWeatherOverlay.setAnimationFrameIntervalMs(intervalMs);
+        setForecastDaySheetAnimationFrameIntervalMs(intervalMs);
+        setForecastDaySheetSkyRenderScale(renderScale);
+    }
+
     private void startStatusAgeRefresh() {
         statusAgeRefreshRunning = true;
         statusAgeHandler.removeCallbacks(statusAgeRefresh);
@@ -1503,6 +1584,10 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
     }
 
     private boolean statusShowsDataAge() {
+        if (selectedForecastPage == PAGE_PRECIPITATION) {
+            MinuteForecastState state = minuteForecastStateForCurrentScope();
+            return state != null && !state.loading && state.response != null;
+        }
         return (selectedForecastPage == PAGE_OVERVIEW || selectedForecastPage == PAGE_DAILY)
                 && lastCurrentWeather != null
                 && (!lastCurrentWeather.has("_openMeteo")
@@ -1524,7 +1609,14 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
     }
 
     void showApiKeySetupDialog() {
+        showApiKeySetupDialog(OpenMeteoConfig.provider(this));
+    }
+
+    void showApiKeySetupDialog(String targetProvider) {
         if (apiKeySetupDialog != null && apiKeySetupDialog.isShowing()) return;
+        final boolean forOpenWeather = OpenMeteoConfig.OPEN_WEATHER.equals(targetProvider);
+        final ApiKeyPool.Provider poolProvider = forOpenWeather
+                ? ApiKeyPool.Provider.OPEN_WEATHER : ApiKeyPool.Provider.GOOGLE;
 
         final Dialog dialog = new Dialog(this);
         apiKeySetupDialog = dialog;
@@ -1571,7 +1663,9 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
         panel.addView(useOpenMeteo, openMeteoLp);
 
         TextView explanation = text(
-                "Zwerk Weather uses Google Weather. Your key is saved only in this app's private storage and is never shown after saving.",
+                forOpenWeather
+                        ? "OpenWeather One Call 4.0 uses your OpenWeather API key. Your keys are encrypted on this device and are never shown after saving."
+                        : "Zwerk Weather uses Google Weather. Your key is saved only in this app's private storage and is never shown after saving.",
                 13,
                 false,
                 SOFT_WHITE);
@@ -1580,9 +1674,17 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
         explanationLp.topMargin = dp(5);
         panel.addView(explanation, explanationLp);
 
-        addApiKeySetupGuide(panel);
+        if (forOpenWeather) {
+            Button owmLink = coordinateDialogButton("OpenWeather API keys ↗", false);
+            owmLink.setOnClickListener(v -> openExternalUrl("https://home.openweathermap.org/api_keys"));
+            LinearLayout.LayoutParams owmLinkLp = new LinearLayout.LayoutParams(-1, dp(44));
+            owmLinkLp.topMargin = dp(12);
+            panel.addView(owmLink, owmLinkLp);
+        } else {
+            addApiKeySetupGuide(panel);
+        }
 
-        TextView label = text("Google API key", 13, true, WHITE);
+        TextView label = text(forOpenWeather ? "OpenWeather API key" : "Google API key", 13, true, WHITE);
         LinearLayout.LayoutParams labelLp = new LinearLayout.LayoutParams(-1, -2);
         labelLp.topMargin = dp(18);
         panel.addView(label, labelLp);
@@ -1617,7 +1719,7 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
                 return;
             }
             try {
-                writeApiKeyAtomically(candidate);
+                ApiKeyPool.addKey(this, poolProvider, "Key 1", candidate);
                 field.getText().clear();
                 error.setVisibility(View.GONE);
                 status.setText(UiTranslations.text(this, "Preparing Zwerk Weather…"));
@@ -1642,6 +1744,7 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
             if (apiKeySetupDialog == dialog) apiKeySetupDialog = null;
         });
         dialog.setContentView(scroller);
+        ActivityChrome.trackDialog(this, dialog);
         dialog.show();
 
         Window dialogWindow = dialog.getWindow();
@@ -1711,8 +1814,13 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
     }
 
     void openExternalUrl(String address) {
+        if (!UpdateChecker.isSafeWebUrl(address, true)) {
+            Toast.makeText(this, UiTranslations.text(this,
+                    "No browser is available to open this link."), Toast.LENGTH_SHORT).show();
+            return;
+        }
         try {
-            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(address)));
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(address.trim())));
         } catch (Exception ignored) {
             Toast.makeText(this, UiTranslations.text(this,
                     "No browser is available to open this link."), Toast.LENGTH_SHORT).show();
@@ -1789,28 +1897,18 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
 
     boolean hasConfiguredApiKey() {
         try {
-            return !readApiKey().isEmpty();
+            return ApiKeyPool.hasKeys(this, ApiKeyPool.Provider.GOOGLE);
         } catch (Exception ignored) {
             return false;
         }
     }
 
-    void writeApiKeyAtomically(String value) throws Exception {
-        File target = new File(getFilesDir(), API_KEY_FILE);
-        File temp = new File(getFilesDir(), API_KEY_TEMP_FILE);
-        if (temp.exists() && !temp.delete()) {
-            throw new IOException("Could not prepare private credential file");
+    boolean hasConfiguredActiveProviderKey() {
+        if (OpenMeteoConfig.isOpenMeteo(this)) return true;
+        if (OpenMeteoConfig.isOpenWeather(this)) {
+            return ApiKeyPool.hasKeys(this, ApiKeyPool.Provider.OPEN_WEATHER);
         }
-        try {
-            try (FileOutputStream out = openFileOutput(API_KEY_TEMP_FILE, MODE_PRIVATE)) {
-                out.write(value.getBytes(StandardCharsets.UTF_8));
-                out.flush();
-                out.getFD().sync();
-            }
-            Os.rename(temp.getAbsolutePath(), target.getAbsolutePath());
-        } finally {
-            if (temp.exists()) temp.delete();
-        }
+        return hasConfiguredApiKey();
     }
 
     void selectDeviceLocationAndRefresh() {
@@ -1885,11 +1983,10 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
         applyLocationSelection(
                 location.getLatitude(),
                 location.getLongitude(),
-                null,
+                locationChangedEnough ? null : locationName,
                 true,
                 explicitDeviceSelection);
         startWeatherAfterLocationCheck(forceNetwork);
-        resolvePlaceName(location.getLatitude(), location.getLongitude());
     }
 
     @Override
@@ -1898,11 +1995,11 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
     }
 
     void startWeatherAfterLocationCheck(boolean forceNetwork) {
+        resolveDevicePlaceName();
         startWeatherLoad(forceNetwork);
-        if (minuteReloadAfterLocationCheckPending) {
-            minuteReloadAfterLocationCheckPending = false;
-            if (precipitationMode) ensureMinuteForecast(true);
-        }
+        boolean forceMinuteReload = minuteReloadAfterLocationCheckPending;
+        minuteReloadAfterLocationCheckPending = false;
+        if (precipitationMode) ensureMinuteForecast(forceMinuteReload);
     }
 
     void openCityManager() {
@@ -2022,7 +2119,7 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
         if (locationRefreshCoordinator != null) locationRefreshCoordinator.onSelectionChanged();
         applyLocationSelection(lat, lon, explicitName, isDevice, !isDevice);
         refreshWeather();
-        resolvePlaceName(lat, lon);
+        resolveDevicePlaceName();
     }
 
     void applyLocationSelection(
@@ -2069,7 +2166,7 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
 
     @Override
     void onForecastLocationChanged(double lat, double lon, String name) {
-        expandedDayIndex = -1;
+        dismissForecastDaySheet();
         updateCityPageIndicatorDots();
         if (radarPageView != null) radarPageView.setLocation(lat, lon);
     }
@@ -2086,54 +2183,49 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
         if (radarPageView != null) radarPageView.applyTileTransparency();
     }
 
-    void resolvePlaceName(double lat, double lon) {
-        if (!usingDeviceLocation) return;
-        final int expectedSelectionGeneration = locationSelectionGeneration;
-        final String expectedLocationId = selectedLocationId == null ? "" : selectedLocationId;
-        final boolean expectedDeviceLocation = usingDeviceLocation;
-        // Reverse geocoding can block independently of the Weather API. Keep it off the
-        // serialized forecast executor so a slow platform Geocoder cannot hold weather loading.
-        optionalExecutor.execute(() -> {
-            try {
-                List<Address> results = new Geocoder(this, Locale.getDefault()).getFromLocation(lat, lon, 1);
-                if (results == null || results.isEmpty()) return;
-                Address a = results.get(0);
-                String name = LocationNaming.cityName(a, "");
-                if (name.isEmpty()) return;
+    private record PlaceNameScope(double latitude, double longitude, String locationId, int generation) { }
 
-                final String resolved = name;
-                runOnUiThread(() -> {
-                    if (isFinishing()
-                            || isDestroyed()
-                            || expectedSelectionGeneration != locationSelectionGeneration
-                            || Math.abs(latitude - lat) > WEATHER_CACHE_COORDINATE_TOLERANCE
-                            || Math.abs(longitude - lon) > WEATHER_CACHE_COORDINATE_TOLERANCE
-                            || !(selectedLocationId == null ? "" : selectedLocationId)
-                                    .equals(expectedLocationId)
-                            || usingDeviceLocation != expectedDeviceLocation) {
-                        return;
-                    }
-                    locationName = resolved;
-                    getPreferences(MODE_PRIVATE).edit().putString("name", resolved).apply();
-                    selectedLocationId = CityManagerActivity.updateSelectedLocationSnapshot(
-                            this, resolved, lat, lon, expectedDeviceLocation, "", "");
-                    android.content.SharedPreferences widgetPrefs = getSharedPreferences(
-                            WeatherWidgetProvider.PREFS_NAME, MODE_PRIVATE);
-                    if (displayedForecastMatchesSelection()
-                            && widgetPrefs.getBoolean(WeatherWidgetProvider.KEY_HAS_SNAPSHOT, false)) {
-                        widgetPrefs.edit()
-                                .putString(WeatherWidgetProvider.KEY_CITY, resolved)
-                                .apply();
-                        WeatherWidgetProvider.requestRefresh(this);
-                    }
-                    if (displayedForecastMatchesSelection()) displayedForecastLocationName = resolved;
-                    locationTitle.setText(locationHeaderLabel(lastCurrentWeather == null ? resolved : forecastLocationName()));
-                    updatePreviewSubtitle();
-                });
-            } catch (Exception ignored) {
-                // The coordinate label remains usable if reverse geocoding is unavailable.
+    private PlaceNameScope placeNameScope() {
+        return new PlaceNameScope(latitude, longitude, selectedLocationId, locationSelectionGeneration);
+    }
+
+    private void resolveDevicePlaceName() {
+        if (!usingDeviceLocation || LocationNaming.isPlaceName(locationName)) return;
+        PlaceNameScope scope = placeNameScope();
+        long now = SystemClock.elapsedRealtime();
+        if (scope.equals(lastPlaceNameAttempt) && now - lastPlaceNameAttemptAt < PLACE_NAME_RETRY_MILLIS) {
+            return;
+        }
+        lastPlaceNameAttempt = scope;
+        lastPlaceNameAttemptAt = now;
+        if (devicePlaceNames == null) devicePlaceNames = new DevicePlaceNameLookup(this, optionalExecutor);
+        boolean allowPlatform = checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED;
+        devicePlaceNames.lookup(scope.latitude(), scope.longitude(), AppLocaleManager.activeLocale(this),
+                allowPlatform, name -> applyDevicePlaceName(scope, name));
+    }
+
+    private void applyDevicePlaceName(PlaceNameScope scope, String name) {
+        if (!LocationNaming.isPlaceName(name) || isFinishing() || isDestroyed()
+                || !usingDeviceLocation || !scope.equals(placeNameScope())
+                || LocationNaming.isPlaceName(locationName)) {
+            return;
+        }
+        locationName = name;
+        getPreferences(MODE_PRIVATE).edit().putString("name", name).apply();
+        selectedLocationId = CityManagerActivity.updateSelectedLocationSnapshot(
+                this, name, scope.latitude(), scope.longitude(), true, "", "");
+        if (displayedForecastMatchesSelection()) {
+            displayedForecastLocationName = name;
+            android.content.SharedPreferences widgetPrefs = getSharedPreferences(
+                    WeatherWidgetProvider.PREFS_NAME, MODE_PRIVATE);
+            if (widgetPrefs.getBoolean(WeatherWidgetProvider.KEY_HAS_SNAPSHOT, false)) {
+                widgetPrefs.edit().putString(WeatherWidgetProvider.KEY_CITY, name).apply();
+                WeatherWidgetProvider.requestRefresh(this);
             }
-        });
+        }
+        locationTitle.setText(locationHeaderLabel(lastCurrentWeather == null ? name : forecastLocationName()));
+        updateLocationAccessibility();
     }
 
     void refreshWeather() {
@@ -2233,13 +2325,7 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
         panel.addView(starButton, starLp);
         starButton.setOnClickListener(v -> {
             dialog.dismiss();
-            try {
-                startActivity(new Intent(Intent.ACTION_VIEW,
-                        Uri.parse(SettingsActivity.PROJECT_GITHUB_URL)));
-            } catch (Exception ignored) {
-                Toast.makeText(this, UiTranslations.text(this,
-                        "No browser is available to open this link."), Toast.LENGTH_SHORT).show();
-            }
+            openExternalUrl(SettingsActivity.PROJECT_GITHUB_URL);
         });
 
         Button close = coordinateDialogButton("Close", false);
@@ -2252,6 +2338,7 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
             if (supportPromptDialog == dialog) supportPromptDialog = null;
         });
         dialog.setContentView(panel);
+        ActivityChrome.trackDialog(this, dialog);
         dialog.show();
         supportPromptDialog = dialog;
         prefs.edit().putBoolean(SettingsActivity.PREF_SUPPORT_PROMPT_HANDLED, true).apply();
@@ -2299,7 +2386,7 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
                 ? String.format(Locale.US, "%.3f°, %.3f°", stored.lat, stored.lon) : stored.name;
         usingDeviceLocation = stored.isDevice;
         locationTitle.setText(locationHeaderLabel(locationName));
-        updatePreviewSubtitle();
+        updateLocationAccessibility();
         getPreferences(MODE_PRIVATE).edit()
                 .putFloat("lat", (float) latitude)
                 .putFloat("lon", (float) longitude)
@@ -2315,22 +2402,26 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
 
     protected void onResume() {
         super.onResume();
+        activityPaused = false;
         if (settingsScreen != null && selectedForecastPage == PAGE_SETTINGS) settingsScreen.onResume();
         if (AppLocaleManager.isContextStale(this)) {
             recreate();
             return;
         }
         boolean locationReconciled = reconcileSelectedLocationOnResume();
+        resolveDevicePlaceName();
         updateCityPageIndicatorDots();
         if (radarPageView != null && selectedForecastPage == PAGE_RADAR) {
             radarPageView.setActive(true);
         }
         startStatusAgeRefresh();
         boolean enabled = animationsAllowed();
+        applyAnimationPerformance();
+        setForecastDaySheetPaused(false);
         if (skyLayout != null) {
             skyLayout.setAnimationRunning(enabled);
         }
-        updateSkyScenePaused();
+        updateWeatherPauseState();
         for (SunTrackView track : sunTrackViews) {
             if (track != null) track.setAnimationRunning(enabled);
         }
@@ -2345,8 +2436,9 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
             hasResumedOnce = true;
         } else if (suppressNextResumeWeatherLoad) {
             suppressNextResumeWeatherLoad = false;
-        } else if (lastCurrentWeather != null
-                && (OpenMeteoConfig.isOpenMeteo(this) || hasConfiguredApiKey())
+        } else if (selectedForecastPage != PAGE_SETTINGS
+                && lastCurrentWeather != null
+                && hasConfiguredActiveProviderKey()
                 && apiKeySetupDialog == null
                 && !weatherLoadActive) {
             refreshWeather();
@@ -2355,6 +2447,9 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
 
     @Override
     protected void onPause() {
+        activityPaused = true;
+        setForecastDaySheetPaused(true);
+        updateWeatherPauseState();
         if (settingsScreen != null) settingsScreen.onPause();
         supportPromptHandler.removeCallbacks(supportPromptTask);
         stopStatusAgeRefresh();
@@ -2363,7 +2458,6 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
         forecastPreview.restore(false);
         if (radarPageView != null) radarPageView.setActive(false);
         if (skyLayout != null) {
-            skyLayout.setScenePaused(true);
             skyLayout.setAnimationRunning(false);
         }
         for (SunTrackView track : sunTrackViews) {
@@ -2383,6 +2477,9 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
 
     @Override
     protected void onDestroy() {
+        cancelActiveOverviewDrag();
+        dismissForecastDaySheet();
+        ActivityChrome.dismissTrackedDialogs(this);
         supportPromptHandler.removeCallbacks(supportPromptTask);
         if (supportPromptDialog != null) supportPromptDialog.dismiss();
         supportPromptHandler.removeCallbacks(widgetBackgroundPromptTask);
@@ -2407,6 +2504,7 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
         if (skyLayout != null) skyLayout.release();
         if (headerGlass != null) headerGlass.release();
         if (bottomGlass != null) bottomGlass.release();
+        if (devicePlaceNames != null) devicePlaceNames.close();
         glassDrawables.clear();
         sunTrackViews.clear();
         releaseTrackMarkerBitmaps();

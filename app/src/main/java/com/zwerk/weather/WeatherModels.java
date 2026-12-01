@@ -34,8 +34,8 @@ final class SceneSpec {
         String key = conditionKey(glyphCondition(weather));
         boolean daytime = safeBoolean(weather, "isDaytime", fallbackDaytime);
         if ("snow".equals(key)) return new SceneSpec("snow", "snow", daytime, condition);
-        if ("thunder".equals(key)) return new SceneSpec("rain", "thunder", daytime, condition);
-        if ("rain".equals(key)) return new SceneSpec("rain", "rain", daytime, condition);
+        if ("thunder".equals(key)) return new SceneSpec(daytime ? "rain" : "night", "thunder", daytime, condition);
+        if ("rain".equals(key)) return new SceneSpec(daytime ? "rain" : "night", "rain", daytime, condition);
         if ("fog".equals(key)) return new SceneSpec(daytime ? "rain" : "night", "fog", daytime, condition);
         if ("cloud".equals(key) || "partly".equals(key)) {
             return new SceneSpec(daytime ? "day" : "night", key, daytime, condition);
@@ -50,16 +50,18 @@ final class SceneSpec {
     }
 
     String paletteScene() {
+        if (!daytime) return "night";
         if ("snow".equals(effect)) return "snow";
         if ("rain".equals(effect) || "thunder".equals(effect) || "fog".equals(effect)) return "rain";
-        return daytime ? "day" : "night";
+        return "day";
     }
 
     String headerScene() {
+        if (!daytime) return "night";
         if ("fog".equals(effect) || "thunder".equals(effect)) return effect;
         if ("rain".equals(effect)) return "rain";
         if ("snow".equals(effect)) return "snow";
-        return daytime ? "day" : "night";
+        return "day";
     }
 
     @Override public boolean equals(Object other) {

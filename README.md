@@ -19,12 +19,13 @@ Overview, forecast, precipitation, and radar:
   <img src="docs/screenshots/demo-radar.png" width="24%" alt="Dark radar map showing real RainViewer observations over London">
 </p>
 
-Clear skies, thunderstorms, snow, and more have their own animated backgrounds:
+Clear night skies, thunderstorms, snow, and opened forecast days with per-hour animated weather:
 
 <p align="center">
-  <img src="docs/screenshots/demo-clear.png" width="32%" alt="Clear-sky overview with a warm sunny background">
-  <img src="docs/screenshots/demo-thunder.png" width="32%" alt="Thunderstorm overview with rain and lightning">
-  <img src="docs/screenshots/demo-snow.png" width="32%" alt="Snowy overview with falling snow">
+  <img src="docs/screenshots/demo-clear.png" width="24%" alt="Clear night-sky overview with stars and a dark midnight background">
+  <img src="docs/screenshots/demo-thunder.png" width="24%" alt="Nighttime thunderstorm overview with dark skies, stars, rain, and lightning">
+  <img src="docs/screenshots/demo-snow.png" width="24%" alt="Snowy overview with falling snow">
+  <img src="docs/screenshots/demo-day-snow.png" width="24%" alt="Opened multi-day forecast sheet with a snowy hour selected">
 </p>
 
 ## Features
@@ -47,6 +48,8 @@ Download the APK from [Releases](https://github.com/thibaup/zwerk-weather/releas
 
 **Google Weather** is the default source for general forecasts and uses your own Google Cloud API key. Provider charges may apply. Optional Google air-quality and pollen data need their respective APIs enabled.
 
+**OpenWeather One Call 4.0** is available as an additional weather source using your own OpenWeather API key. You can save multiple API keys per provider so Zwerk Weather switches automatically when a usage limit is reached.
+
 For setup help and build instructions, see the [configuration and development notes](docs/DEVELOPMENT.md).
 
 ## Supporting the project
@@ -55,6 +58,6 @@ The app and all its features are free. Donations aren't available yet. If people
 
 ## Credits
 
-Weather data: [Open-Meteo](https://open-meteo.com/) and [Google Weather](https://developers.google.com/maps/documentation/weather). Radar observations: [RainViewer](https://www.rainviewer.com/). Map: [OpenStreetMap](https://www.openstreetmap.org/copyright).
+Weather data: [Open-Meteo](https://open-meteo.com/), [Google Weather](https://developers.google.com/maps/documentation/weather), and [OpenWeather](https://openweathermap.org/). Radar observations: [RainViewer](https://www.rainviewer.com/). Map: [OpenStreetMap](https://www.openstreetmap.org/copyright).
 
 Licensed under the [Apache License 2.0](LICENSE).

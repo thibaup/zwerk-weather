@@ -45,8 +45,8 @@ final class PrecipitationForecast {
             JSONObject next;
             try {
                 next = request.get(address + "&pageToken=" + URLEncoder.encode(token, "UTF-8"));
-            } catch (InterruptedException stopped) {
-                throw stopped;
+            } catch (InterruptedException | GoogleWeatherQuota.LimitException stop) {
+                throw stop;
             } catch (Exception unavailable) {
                 if (merged.length() == 0) throw unavailable;
                 break; // Preserve usable intervals when a later request hits a limit or fails.

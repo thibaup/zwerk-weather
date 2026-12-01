@@ -95,15 +95,13 @@ abstract class WeatherActivityFoundation extends Activity {
     static final String POLLEN_GUIDE_URL =
             "https://developers.google.com/maps/documentation/pollen/get-api-key";
     static final String API_KEY_FILE = "weather_api_key";
-    static final String API_KEY_TEMP_FILE = "weather_api_key.tmp";
     static final String OPTIONAL_CACHE_FILE_SUFFIX = ".json";
     static final String AIR_QUALITY_CACHE_ROOT_PREFIX = "google_air_quality_cache_";
     static final String POLLEN_CACHE_ROOT_PREFIX = "google_pollen_cache_";
     static final String AIR_QUALITY_CACHE_FILE_PREFIX = "google_air_quality_cache_v2_";
-    static final String POLLEN_CACHE_FILE_PREFIX = "google_pollen_cache_v2_";
+    static final String POLLEN_CACHE_FILE_PREFIX = "google_pollen_cache_v3_";
     static final long AIR_QUALITY_CACHE_MAX_AGE_MILLIS = 60L * 60L * 1000L;
     static final long POLLEN_CACHE_MAX_AGE_MILLIS = 6L * 60L * 60L * 1000L;
-    static final String MINUTE_CACHE_FILE_PREFIX = "weather_minute_cache_v1_";
     static final String MINUTE_CACHE_LEGACY_PREFIX = "weather_minute_cache_";
     static final String MINUTE_CACHE_FILE_SUFFIX = ".json";
     static final long MINUTE_CACHE_MAX_AGE_MILLIS = 60L * 60L * 1000L;
@@ -153,13 +151,13 @@ abstract class WeatherActivityFoundation extends Activity {
     RefreshIndicatorView refreshIndicator;
     LinearLayout toolbar;
     LinearLayout locationArea;
-    TextView previewSubtitle;
     final ArrayList<GlassDrawable> glassDrawables = new ArrayList<>();
-    int cardColor = Color.argb(92, 31, 102, 211);
-    int glassCardTop = Color.argb(94, 48, 116, 207);
-    int glassCardBottom = Color.argb(56, 70, 126, 188);
-    int glassTileTop = Color.argb(84, 50, 117, 202);
-    int glassTileBottom = Color.argb(48, 66, 119, 178);
+    TileWeatherOverlayView tileWeatherOverlay;
+    int cardColor = Color.rgb(45, 91, 142);
+    int glassCardTop = GlassDrawable.DAY_CARD_TOP;
+    int glassCardBottom = GlassDrawable.DAY_CARD_BOTTOM;
+    int glassTileTop = GlassDrawable.DAY_TILE_TOP;
+    int glassTileBottom = GlassDrawable.DAY_TILE_BOTTOM;
     int glassEdge = Color.TRANSPARENT;
     int expandedDayIndex = -1;
     TextView overviewModeButton;
@@ -171,13 +169,41 @@ abstract class WeatherActivityFoundation extends Activity {
     final Object minuteForecastLock = new Object();
     MinuteForecastState minuteForecastState;
     boolean minuteReloadAfterLocationCheckPending;
+    static final class ForecastScope {
+        final double latitude;
+        final double longitude;
+        final String language;
+        final String locationId;
+        final String providerScope;
+
+        ForecastScope(double latitude, double longitude, String language,
+                String locationId, String providerScope) {
+            this.latitude = latitude;
+            this.longitude = longitude;
+            this.language = language == null ? "" : language;
+            this.locationId = locationId == null ? "" : locationId;
+            this.providerScope = providerScope == null ? "" : providerScope;
+        }
+
+        boolean matches(double lat, double lon, String lang, String locId, String provScope) {
+            return Math.abs(latitude - lat) <= WEATHER_CACHE_COORDINATE_TOLERANCE
+                    && Math.abs(longitude - lon) <= WEATHER_CACHE_COORDINATE_TOLERANCE
+                    && language.equals(lang == null ? "" : lang)
+                    && locationId.equals(locId == null ? "" : locId)
+                    && providerScope.equals(provScope == null ? "" : provScope);
+        }
+
+        boolean matchesCurrent(double lat, double lon, String lang, String locId) {
+            return Math.abs(latitude - lat) <= WEATHER_CACHE_COORDINATE_TOLERANCE
+                    && Math.abs(longitude - lon) <= WEATHER_CACHE_COORDINATE_TOLERANCE
+                    && language.equals(lang == null ? "" : lang)
+                    && locationId.equals(locId == null ? "" : locId);
+        }
+    }
+
     boolean weatherLoadActive;
     boolean forecastRefreshFailed;
-    double activeLoadLatitude = Double.NaN;
-    double activeLoadLongitude = Double.NaN;
-    String activeLoadLanguage = "";
-    String activeLoadLocationId = "";
-    String activeLoadProviderScope = "";
+    volatile ForecastScope activeLoadScope;
     volatile int weatherRequestGeneration;
     final HourlyCoverageQueue hourlyCoverageQueue = new HourlyCoverageQueue();
     boolean weatherReloadPending;
@@ -213,7 +239,8 @@ abstract class WeatherActivityFoundation extends Activity {
 
     CharSequence locationHeaderLabel(String name) {
         if (!usingDeviceLocation) return name;
-        android.text.SpannableString label = new android.text.SpannableString("\uFFFC " + name);
+        String place = LocationNaming.isPlaceName(name) ? name : UiTranslations.text(this, "Device location");
+        android.text.SpannableString label = new android.text.SpannableString("\uFFFC " + place);
         label.setSpan(new LiveLocationSpan(), 0, 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         return label;
     }
@@ -280,15 +307,32 @@ abstract class WeatherActivityFoundation extends Activity {
     /** Updates the visible page's status after background state changes. */
     void notifyActiveForecastStatusChanged() { }
 
-    static String fetchedDataAgeLabel(String prefix, long fetchedAtMillis) {
-        if (prefix == null || prefix.trim().isEmpty()) prefix = "Data";
-        if (fetchedAtMillis <= 0L) return prefix + " not loaded";
+    static String fetchedDataAgeLabel(Context context, String prefix, long fetchedAtMillis) {
+        String safePrefix = prefix == null || prefix.trim().isEmpty() ? "Data" : prefix;
+        if (fetchedAtMillis <= 0L) {
+            String key = safePrefix + " not loaded";
+            return context == null ? key : UiTranslations.text(context, key);
+        }
         long age = System.currentTimeMillis() - fetchedAtMillis;
         if (age < 0L) age = 0L;
         long minutes = age / 60_000L;
-        if (minutes == 0L) return prefix + " published just now";
-        if (minutes == 1L) return prefix + " published 1 minute ago";
-        return prefix + " published " + minutes + " minutes ago";
+        if (context == null) {
+            if (minutes == 0L) return safePrefix + " published just now";
+            if (minutes == 1L) return safePrefix + " published 1 minute ago";
+            return safePrefix + " published " + minutes + " minutes ago";
+        }
+        String localizedPrefix = UiTranslations.text(context, safePrefix);
+        if (minutes == 0L) {
+            return localizedPrefix + " · " + UiTranslations.text(context, "Data published just now");
+        }
+        if (minutes == 1L) {
+            return localizedPrefix + " · " + UiTranslations.text(context, "Data published 1 minute ago");
+        }
+        String relative = android.icu.text.RelativeDateTimeFormatter.getInstance(
+                AppLocaleManager.activeLocale(context))
+                .formatNumeric(-minutes,
+                        android.icu.text.RelativeDateTimeFormatter.RelativeDateTimeUnit.MINUTE);
+        return localizedPrefix + " · " + UiTranslations.text(context, "Updated") + " · " + relative;
     }
     abstract void render(JSONObject current, JSONObject hourly, JSONObject daily, String responseUnit);
     abstract void showError(Exception error);
@@ -305,6 +349,22 @@ abstract class WeatherActivityFoundation extends Activity {
     abstract TextView text(String value, int sp, boolean bold, int color);
     abstract Button button(String label);
     abstract GlassDrawable newGlassDrawable(int radiusPx, boolean tile);
+
+    void registerWeatherSurfaceTile(View view, int radiusPx) {
+        if (tileWeatherOverlay != null && view != null) {
+            tileWeatherOverlay.registerTile(view, radiusPx);
+        }
+    }
+
+    void unregisterWeatherSurfaceTiles(View view) {
+        if (tileWeatherOverlay != null && view != null) {
+            tileWeatherOverlay.unregisterSubtree(view);
+        }
+    }
+
+    void clearWeatherSurfaceTiles() {
+        if (tileWeatherOverlay != null) tileWeatherOverlay.clearTiles();
+    }
     abstract TextView dailyModeButton(String label, String accessibilityLabel);
     abstract void persistSettingsSceneSnapshot();
     abstract String signingCertificateSha1();
@@ -411,8 +471,9 @@ abstract class WeatherActivityFoundation extends Activity {
         if (c.contains("snow") || c.contains("flurr") || c.contains("sleet") || c.contains("ice")) return "snow";
         if (c.contains("rain") || c.contains("drizzle") || c.contains("shower")) return "rain";
         if (c.contains("fog") || c.contains("mist") || c.contains("haze") || c.contains("smoke")) return "fog";
+        if (c.contains("partly") || c.contains("mostly") || c.contains("scattered")) return "partly";
         if (c.contains("cloud") || c.contains("overcast")) {
-            return (c.contains("part") || c.contains("mostly") || c.contains("scattered")) ? "partly" : "cloud";
+            return c.contains("part") ? "partly" : "cloud";
         }
         if (c.contains("clear") || c.contains("sun")) return "clear";
         return "partly";
@@ -430,7 +491,7 @@ abstract class WeatherActivityFoundation extends Activity {
             int hours = safeInt(displayDateTime, "hours", safeInt(displayDateTime, "hour", -1));
             int minutes = safeInt(displayDateTime, "minutes", safeInt(displayDateTime, "minute", 0));
             if (hours >= 0 && hours <= 23 && minutes >= 0 && minutes <= 59) {
-                return String.format(Locale.getDefault(), "%02d:%02d", hours, minutes);
+                return String.format(Locale.ROOT, "%02d:%02d", hours, minutes);
             }
         }
         try {
@@ -439,7 +500,7 @@ abstract class WeatherActivityFoundation extends Activity {
                     interval.optString("startTime", ""), interval.optString("start_time", ""));
             if (start.isEmpty() && interval != null) start = interval.optString("start", "").trim();
             if (start.isEmpty()) return "—";
-            return DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault())
+            return DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                     .withZone(zone).format(Instant.parse(start));
         } catch (Exception ignored) {
             return "—";
@@ -642,9 +703,8 @@ abstract class WeatherActivityFoundation extends Activity {
             appendPart(detail, String.format(Locale.getDefault(),
                     UiTranslations.text(context, "Chance %s%%"), segment.probability));
         }
-        String typeIntensity = minuteTypeIntensityLabel(segment);
-        if (!"—".equals(typeIntensity)) appendPart(detail,
-                UiTranslations.text(context, typeIntensity));
+        String typeIntensity = localizedMinuteTypeIntensityLabel(context, segment);
+        if (!"—".equals(typeIntensity)) appendPart(detail, typeIntensity);
         if (segment.snowfallQuantity != null) {
             appendPart(detail, String.format(Locale.getDefault(),
                     UiTranslations.text(context, "Snowfall %s%s"),
@@ -709,16 +769,50 @@ abstract class WeatherActivityFoundation extends Activity {
         return text;
     }
 
+    private static String cleanMinuteTypeEnum(MinuteSegment segment) {
+        if (segment == null || segment.type == null) return "";
+        String raw = segment.type.trim().toUpperCase(Locale.ROOT);
+        if (raw.isEmpty() || "PRECIPITATION_TYPE_UNSPECIFIED".equals(raw)
+                || "TYPE_UNSPECIFIED".equals(raw)) {
+            return "";
+        }
+        return prettyEnum(raw);
+    }
+
+    private static String cleanMinuteIntensityEnum(MinuteSegment segment, String cleanedType) {
+        if (segment == null || segment.intensity == null) return "";
+        String raw = segment.intensity.trim().toUpperCase(Locale.ROOT);
+        if (raw.isEmpty() || "NO_INTENSITY".equals(raw)
+                || "PRECIPITATION_INTENSITY_UNSPECIFIED".equals(raw)
+                || "INTENSITY_UNSPECIFIED".equals(raw)
+                || "NONE".equals(raw)
+                || "None".equalsIgnoreCase(cleanedType)) {
+            return "";
+        }
+        return prettyEnum(raw);
+    }
+
     static String minuteTypeIntensityLabel(MinuteSegment segment) {
         if (segment == null) return "—";
-        String type = segment.type == null || segment.type.trim().isEmpty()
-                ? "" : prettyEnum(segment.type);
-        String intensity = segment.intensity == null || segment.intensity.trim().isEmpty()
-                ? "" : prettyEnum(segment.intensity);
+        String type = cleanMinuteTypeEnum(segment);
+        String intensity = cleanMinuteIntensityEnum(segment, type);
         if (type.isEmpty() && intensity.isEmpty()) return "—";
         if (type.isEmpty()) return intensity;
         if (intensity.isEmpty()) return type;
         return type + " · " + intensity;
+    }
+
+    static String localizedMinuteTypeIntensityLabel(Context context, MinuteSegment segment) {
+        if (segment == null) return "—";
+        String type = cleanMinuteTypeEnum(segment);
+        String intensity = cleanMinuteIntensityEnum(segment, type);
+        String locType = type.isEmpty() ? "" : (context == null ? type : UiTranslations.text(context, type));
+        String locIntensity = intensity.isEmpty() ? ""
+                : (context == null ? intensity : UiTranslations.text(context, intensity));
+        if (locType.isEmpty() && locIntensity.isEmpty()) return "—";
+        if (locType.isEmpty()) return locIntensity;
+        if (locIntensity.isEmpty()) return locType;
+        return locType + " · " + locIntensity;
     }
 
     static String formatMinuteQuantity(double value) {

@@ -72,6 +72,8 @@ final class RadarMapView extends View {
     private String tileDemandSignature = "";
     private long radarZoomSettlesAt;
     private final Runnable resumeRadarAfterZoom = this::resumeRadarAfterZoom;
+    private final AnimationPace.FrameScheduler frameTransitionScheduler =
+            new AnimationPace.FrameScheduler(this);
     private ValueAnimator zoomAnimator;
     private VelocityTracker velocityTracker;
     private int activePointerId = INVALID_POINTER_ID;
@@ -119,6 +121,7 @@ final class RadarMapView extends View {
     private boolean backdropCaptureEnabled;
     private boolean backdropCaptureDisabled;
     private Runnable backdropDrawListener;
+    private String lastPublishedBackdropKey = "";
 
     private static final class RetainedLayer {
         Object node;
@@ -182,6 +185,8 @@ final class RadarMapView extends View {
         scaleDetector = new ScaleGestureDetector(context,
                 new ScaleGestureDetector.SimpleOnScaleGestureListener() {
                     @Override public boolean onScaleBegin(ScaleGestureDetector detector) {
+                        doubleTapCandidate = false;
+                        doubleTapDragZooming = false;
                         boolean inheritedChange = cancelFling(false) | cancelZoomAnimation();
                         if (inheritedChange) gestureViewportChanged = true;
                         transitionFromFrame = null;
@@ -205,6 +210,7 @@ final class RadarMapView extends View {
                         // The final viewport is committed once the gesture itself settles.
                     }
                 });
+        scaleDetector.setQuickScaleEnabled(false);
     }
 
     boolean locationChanged(double lat, double lon) {
@@ -256,6 +262,7 @@ final class RadarMapView extends View {
     }
 
     private void cancelFrameTransition() {
+        frameTransitionScheduler.cancel();
         transitionFromFrame = null;
         transitionStartedAt = 0L;
         invalidate();
@@ -313,6 +320,7 @@ final class RadarMapView extends View {
     private void releaseBackdrop() {
         if (Build.VERSION.SDK_INT >= 29 && backdropNode != null) Api29RetainedMap.release(backdropNode);
         backdropNode = null;
+        lastPublishedBackdropKey = "";
     }
 
     boolean isFrameDisplayed(RadarDataClient.Frame requested) { return displayedFrame == requested; }
@@ -338,7 +346,8 @@ final class RadarMapView extends View {
         zoomAnimator = animation;
         animation.setDuration(270L);
         animation.setInterpolator(new DecelerateInterpolator());
-        animation.addUpdateListener(value -> changeZoom((float) value.getAnimatedValue(), fx, fy));
+        AnimationPace.paceAnimator(getContext(), animation, this,
+                value -> changeZoom((float) value.getAnimatedValue(), fx, fy));
         animation.addListener(new AnimatorListenerAdapter() {
             private boolean cancelled;
 
@@ -502,14 +511,36 @@ final class RadarMapView extends View {
         }
     }
 
+    private String currentBackdropKey() {
+        RadarDataClient.Frame activeFrame = frame;
+        RadarDataClient.Frame shownFrame = displayedFrame;
+        RadarDataClient.Frame prevFrame = transitionFromFrame;
+        return getWidth() + "x" + getHeight()
+                + "|z=" + Float.floatToRawIntBits(displayZoom)
+                + "|lat=" + Double.doubleToRawLongBits(centerLat)
+                + "|lon=" + Double.doubleToRawLongBits(centerLon)
+                + "|dark=" + darkMap
+                + "|op=" + radarAlpha
+                + "|rev=" + tileRevision
+                + "|f=" + (activeFrame == null ? "" : activeFrame.path)
+                + "|df=" + (shownFrame == null ? "" : shownFrame.path)
+                + "|pf=" + (prevFrame == null ? "" : prevFrame.path)
+                + "|ts=" + transitionStartedAt
+                + "|m=" + isViewportInMotion();
+    }
+
     @Override protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
         boolean published = false;
+        String backdropKey = currentBackdropKey();
+        boolean backdropChanged = !backdropKey.equals(lastPublishedBackdropKey);
         if (backdropCaptureEnabled && !backdropCaptureDisabled && Build.VERSION.SDK_INT >= 29
                 && canvas.isHardwareAccelerated() && getWidth() > 0 && getHeight() > 0) {
             try {
-                backdropNode = Api29RetainedMap.record(backdropNode, getWidth(), getHeight(),
-                        0, this::drawMapContent);
+                if (backdropChanged || backdropNode == null) {
+                    backdropNode = Api29RetainedMap.record(backdropNode, getWidth(), getHeight(),
+                            0, this::drawMapContent);
+                }
                 Api29RetainedMap.draw(canvas, backdropNode);
                 published = true;
             } catch (RuntimeException | LinkageError | OutOfMemoryError unavailable) {
@@ -518,7 +549,10 @@ final class RadarMapView extends View {
             }
         }
         if (!published) drawMapContent(canvas);
-        if (backdropDrawListener != null) backdropDrawListener.run();
+        if (backdropChanged) {
+            lastPublishedBackdropKey = backdropKey;
+            if (backdropDrawListener != null) backdropDrawListener.run();
+        }
         drawScaleBar(canvas);
     }
 
@@ -729,10 +763,11 @@ final class RadarMapView extends View {
         double tilePixels = TILE_PX * scale;
         double cx = toWorldX(centerLon, zoom) * scale;
         double cy = toWorldY(centerLat, zoom) * scale;
+        int count = 1 << zoom;
         int firstX = (int) Math.floor((cx - getWidth() / 2d) / tilePixels);
         int lastX = (int) Math.floor((cx + getWidth() / 2d) / tilePixels);
-        int firstY = (int) Math.floor((cy - getHeight() / 2d) / tilePixels);
-        int lastY = (int) Math.floor((cy + getHeight() / 2d) / tilePixels);
+        int firstY = Math.max(0, (int) Math.floor((cy - getHeight() / 2d) / tilePixels));
+        int lastY = Math.min(count - 1, (int) Math.floor((cy + getHeight() / 2d) / tilePixels));
         for (int y = firstY; y <= lastY; y++) {
             for (int x = firstX; x <= lastX; x++) data.baseTile(zoom, x, y, tileReady, true);
         }
@@ -795,10 +830,11 @@ final class RadarMapView extends View {
         double tilePx = TILE_PX * scale;
         double cx = toWorldX(centerLon, zoom) * scale;
         double cy = toWorldY(centerLat, zoom) * scale;
+        int count = 1 << zoom;
         int firstX = (int) Math.floor((cx - width / 2d - gutter) / tilePx);
         int lastX = (int) Math.floor((cx + width / 2d + gutter) / tilePx);
-        int firstY = (int) Math.floor((cy - height / 2d - gutter) / tilePx);
-        int lastY = (int) Math.floor((cy + height / 2d + gutter) / tilePx);
+        int firstY = Math.max(0, (int) Math.floor((cy - height / 2d - gutter) / tilePx));
+        int lastY = Math.min(count - 1, (int) Math.floor((cy + height / 2d + gutter) / tilePx));
         for (int y = firstY; y <= lastY; y++) {
             for (int x = firstX; x <= lastX; x++) {
                 float left = (float) (x * tilePx - cx + width / 2d);
@@ -952,9 +988,13 @@ final class RadarMapView extends View {
         }
         // Readiness was checked at commit time. Camera movement cancels the
         // transition; rescanning every tile on each animation frame adds UI work.
-        long elapsed = SystemClock.uptimeMillis() - transitionStartedAt;
+        long intervalMs = AnimationPace.frameIntervalMs(getContext());
+        long visualNow = advance ? AnimationPace.quantizedUptimeMs(SystemClock.uptimeMillis(), intervalMs)
+                : SystemClock.uptimeMillis();
+        long elapsed = visualNow - transitionStartedAt;
         if (elapsed >= FRAME_CROSSFADE_MS) {
             if (advance) {
+                frameTransitionScheduler.cancel();
                 transitionFromFrame = null;
                 transitionStartedAt = 0L;
             }
@@ -966,7 +1006,9 @@ final class RadarMapView extends View {
                 width, height, tileZoom, scale, cx, cy);
         drawRadarFrame(canvas, displayedFrame, Math.round(radarAlpha * progress),
                 width, height, tileZoom, scale, cx, cy);
-        if (advance) postInvalidateOnAnimation();
+        if (advance && isAttachedToWindow()) {
+            frameTransitionScheduler.schedule(intervalMs);
+        }
     }
 
     private void drawRadarFrame(Canvas canvas, RadarDataClient.Frame requested, int alpha,
@@ -1275,6 +1317,7 @@ final class RadarMapView extends View {
     }
 
     @Override protected void onDetachedFromWindow() {
+        frameTransitionScheduler.cancel();
         releaseBackdrop();
         clearRetainedLayers();
         stopMotion();

@@ -1,5 +1,7 @@
 package com.zwerk.weather;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.app.Dialog;
 import android.content.Context;
@@ -9,6 +11,7 @@ import android.graphics.Color;
 import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.icu.text.DisplayContext;
 import android.icu.text.RelativeDateTimeFormatter;
@@ -18,12 +21,14 @@ import android.os.Build;
 import android.os.Bundle;
 import android.view.DragEvent;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.view.Window;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
@@ -45,22 +50,24 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.List;
-import java.util.Map;
-import java.util.TreeMap;
 import java.util.function.IntConsumer;
 
 abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingActivity {
     static final int YESTERDAY_INDEX = -2;
-    private static final int COMBINED_RANGE_FULL_DAY = 0;
+    private static final int DETAIL_GLASS_OPACITY_BOOST = 14;
     private final HourlyWeatherHistory hourlyHistory = new HourlyWeatherHistory(this);
     private DayDetailCoordinator dailyDetails;
-    private int combinedTodayRange = MINUTE_RANGE_SIX_HOURS;
+    private ForecastDaySheet forecastDaySheet;
+    private OverviewDragState activeOverviewDragState;
+    private LocalDate forecastDaySheetDate;
     private boolean renderingExpandedDay;
     private LinearLayout heroContainer;
+
+    void setModalSheetVisible(boolean visible) { }
+
+    void setForecastSheetBackdropReveal(float reveal) { }
     private TextView heroTemperatureView;
     private TextView heroSubtitleView;
-    private LinearLayout heroPreviewBar;
-    private FrameLayout heroGlyphSlot;
     private String heroCurrentTempText = "—°";
     private String heroCurrentTempDescription = "";
     private String heroCurrentSubtitleText = "";
@@ -106,7 +113,6 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
     static final int OVERVIEW_ID_HERO = 0x6f710001;
     static final int OVERVIEW_ID_ALERTS = 0x6f710002;
     static final int OVERVIEW_ID_HOURLY = 0x6f710003;
-    static final int OVERVIEW_ID_DAILY = 0x6f710004;
     static final int OVERVIEW_ID_DETAILS = 0x6f710005;
     static final int OVERVIEW_ID_SOLAR = 0x6f710006;
     static final int OVERVIEW_ID_MOON = 0x6f710007;
@@ -237,6 +243,10 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
             staging.removeViewAt(0);
             Object tag = child.getTag();
             String id = tag instanceof String ? ((String) tag).trim() : "";
+            if (!"hourly".equals(id) && child.getBackground() instanceof GlassDrawable glass) {
+                glass.markOverviewCard();
+                applyGlassPalette(glass);
+            }
             if (id.isEmpty()) id = "overview_block_" + available.size();
             boolean tile = isOverviewTileStreamId(id);
             available.add(new OverviewStreamSpec(id, child, tile));
@@ -542,6 +552,7 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
 
         switch (event.getAction()) {
             case DragEvent.ACTION_DRAG_STARTED:
+                activeOverviewDragState = state;
                 state.dragActive = true;
                 state.dropHandled = false;
                 state.source.animate().cancel();
@@ -580,6 +591,7 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
                 return true;
             case DragEvent.ACTION_DRAG_ENDED:
                 state.dragActive = false;
+                if (activeOverviewDragState == state) activeOverviewDragState = null;
                 clearOverviewAutoScroll(state);
                 removeOverviewPlaceholder(state);
                 if (!state.dropHandled) rebuildOverviewStreamBoard(board, stream, null);
@@ -820,17 +832,31 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
         pulse.setDuration(520L);
         pulse.setRepeatMode(ValueAnimator.REVERSE);
         pulse.setRepeatCount(ValueAnimator.INFINITE);
-        pulse.addUpdateListener(animation -> {
+        AnimationPace.paceAnimator(this, pulse, state.placeholder, animation -> {
             if (state.placeholder != null) {
                 state.placeholder.setAlpha((Float) animation.getAnimatedValue());
             }
         });
+        if (state.placeholderAnimator != null) state.placeholderAnimator.cancel();
         state.placeholderAnimator = pulse;
+        state.placeholder.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View v) { }
+            @Override public void onViewDetachedFromWindow(View v) {
+                v.removeOnAttachStateChangeListener(this);
+                if (state.placeholderAnimator == pulse) {
+                    pulse.cancel();
+                    state.placeholderAnimator = null;
+                }
+            }
+        });
         pulse.start();
     }
 
     void removeOverviewPlaceholder(OverviewDragState state) {
         if (state == null) return;
+        if (activeOverviewDragState == state && !state.dragActive) {
+            activeOverviewDragState = null;
+        }
         if (state.placeholderAnimator != null) {
             state.placeholderAnimator.cancel();
             state.placeholderAnimator = null;
@@ -840,6 +866,15 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
             if (parent instanceof ViewGroup) ((ViewGroup) parent).removeView(state.placeholder);
             state.placeholder = null;
         }
+    }
+
+    void cancelActiveOverviewDrag() {
+        OverviewDragState state = activeOverviewDragState;
+        activeOverviewDragState = null;
+        if (state == null) return;
+        state.dragActive = false;
+        clearOverviewAutoScroll(state);
+        removeOverviewPlaceholder(state);
     }
 
     void restoreOverviewStreamDragVisuals(ArrayList<OverviewStreamSpec> stream) {
@@ -1055,7 +1090,6 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
         if ("hero".equals(id)) return OVERVIEW_ID_HERO;
         if ("alerts".equals(id)) return OVERVIEW_ID_ALERTS;
         if ("hourly".equals(id)) return OVERVIEW_ID_HOURLY;
-        if ("daily".equals(id)) return OVERVIEW_ID_DAILY;
         if ("details".equals(id)) return OVERVIEW_ID_DETAILS;
         if ("solar".equals(id)) return OVERVIEW_ID_SOLAR;
         if ("moon".equals(id)) return OVERVIEW_ID_MOON;
@@ -1115,7 +1149,7 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
     }
 
     void addHero(JSONObject current, JSONObject today) {
-        String condition = description(current);
+        String condition = UiTranslations.text(this, description(current));
         Integer temp = degreesOrNull(current == null ? null : current.optJSONObject("temperature"));
         Integer min = degreesOrNull(today == null ? null : today.optJSONObject("minTemperature"));
         Integer max = degreesOrNull(today == null ? null : today.optJSONObject("maxTemperature"));
@@ -1159,40 +1193,9 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
         subtitleLp.topMargin = dp(8);
         hero.addView(subtitle, subtitleLp);
 
-        LinearLayout previewBar = new LinearLayout(this);
-        previewBar.setOrientation(LinearLayout.HORIZONTAL);
-        previewBar.setGravity(Gravity.CENTER);
-        previewBar.setVisibility(View.GONE);
-
-        FrameLayout glyphSlot = new FrameLayout(this);
-        glyphSlot.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        LinearLayout.LayoutParams glyphLp = new LinearLayout.LayoutParams(dp(22), dp(22));
-        glyphLp.setMarginEnd(dp(8));
-        previewBar.addView(glyphSlot, glyphLp);
-
-        TextView returnButton = text("Return to now", 12, false, WHITE);
-        returnButton.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        returnButton.setGravity(Gravity.CENTER);
-        returnButton.setPadding(dp(14), dp(6), dp(14), dp(6));
-        returnButton.setMinHeight(dp(34));
-        GradientDrawable pillBg = roundedBg(Color.argb(46, 255, 255, 255), dp(17));
-        pillBg.setStroke(Math.max(1, dp(1)), Color.argb(64, 255, 255, 255));
-        returnButton.setBackground(pillBg);
-        returnButton.setClickable(true);
-        returnButton.setFocusable(true);
-        returnButton.setContentDescription(UiTranslations.text(this, "Return to now"));
-        returnButton.setOnClickListener(v -> forecastPreview.restore(true));
-        previewBar.addView(returnButton, new LinearLayout.LayoutParams(-2, -2));
-
-        LinearLayout.LayoutParams previewBarLp = new LinearLayout.LayoutParams(-2, -2);
-        previewBarLp.topMargin = dp(12);
-        hero.addView(previewBar, previewBarLp);
-
         heroContainer = hero;
         heroTemperatureView = temperature;
         heroSubtitleView = subtitle;
-        heroPreviewBar = previewBar;
-        heroGlyphSlot = glyphSlot;
 
         pageContent().addView(hero);
     }
@@ -1359,6 +1362,7 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
         closeLp.topMargin = dp(12);
         panel.addView(close, closeLp);
         dialog.setContentView(scroller);
+        ActivityChrome.trackDialog(this, dialog);
         dialog.show();
         Window window = dialog.getWindow();
         if (window != null) {
@@ -1513,60 +1517,47 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
         addAttribution(false);
     }
 
-    void openCombinedTodaySixHours() {
-        expandedDayIndex = 0;
-        combinedTodayRange = MINUTE_RANGE_SIX_HOURS;
-        rerenderDailyPage();
-        ensureMinuteForecast(false);
-    }
-
-    @Override
-    protected void onMinuteForecastUpdated() {
-        if (renderingExpandedDay) return;
-        if (dailyDetails != null && weatherPreferences.combinedForecastMode()
-                && dailyDetails.isTodayExpanded()) {
-            dailyDetails.refreshExpandedDay();
-        }
-    }
-
     void addMultiDayCard(JSONArray days, JSONObject hourly, ZoneId zone) {
         JSONArray hours = hourly == null ? null : hourly.optJSONArray("forecastHours");
-        boolean combinedMode = weatherPreferences.combinedForecastMode();
         TextView title = text("Multi-day forecast", 26, false, WHITE);
         title.setPadding(dp(2), dp(17), dp(2), dp(15));
         pageContent().addView(title);
-        LinearLayout segmented = new LinearLayout(this);
+        FrameLayout segmented = new FrameLayout(this);
         segmented.setPadding(dp(4), dp(4), dp(4), dp(4));
         segmented.setBackground(newGlassDrawable(dp(25), true));
+        registerWeatherSurfaceTile(segmented, dp(25));
+
+        View modeIndicator = new View(this);
+        modeIndicator.setBackground(roundedBg(Color.argb(66, 255, 255, 255), dp(19)));
+        modeIndicator.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        segmented.addView(modeIndicator,
+                new FrameLayout.LayoutParams(0, dp(48), Gravity.LEFT | Gravity.CENTER_VERTICAL));
+
+        LinearLayout buttonRow = new LinearLayout(this);
         TextView lineButton = dailyModeButton("Line", "Line forecast");
         TextView listButton = dailyModeButton("List", "List forecast");
-        segmented.addView(lineButton, new LinearLayout.LayoutParams(0, dp(48), 1f));
-        segmented.addView(listButton, new LinearLayout.LayoutParams(0, dp(48), 1f));
+        buttonRow.addView(lineButton, new LinearLayout.LayoutParams(0, dp(48), 1f));
+        buttonRow.addView(listButton, new LinearLayout.LayoutParams(0, dp(48), 1f));
+        segmented.addView(buttonRow, new FrameLayout.LayoutParams(-1, dp(48)));
         pageContent().addView(segmented, new LinearLayout.LayoutParams(-1, dp(56)));
 
-        LinearLayout lineBody = new LinearLayout(this);
-        lineBody.setOrientation(LinearLayout.VERTICAL);
-        lineBody.setPadding(dp(12), dp(12), dp(12), dp(12));
-        LinearLayout lineDetailHost = new LinearLayout(this);
-        lineDetailHost.setOrientation(LinearLayout.VERTICAL);
-        lineDetailHost.setVisibility(View.GONE);
-        DayDetailCoordinator details = new DayDetailCoordinator(
-                days, hours, zone, lineDetailHost);
+        LinearLayout linePanel = new LinearLayout(this);
+        linePanel.setOrientation(LinearLayout.VERTICAL);
+        linePanel.setPadding(dp(12), dp(12), dp(12), dp(12));
+        linePanel.setBackground(newGlassDrawable(dp(26), false));
+        registerWeatherSurfaceTile(linePanel, dp(26));
+        DayDetailCoordinator details = new DayDetailCoordinator(days, hours, zone);
         dailyDetails = details;
         int count = days == null ? 0 : Math.min(ForecastChartView.MAX_FORECAST_DAYS, days.length());
-        if (!details.showYesterday && expandedDayIndex == YESTERDAY_INDEX) expandedDayIndex = -1;
-        details.expandedDay = Math.min(expandedDayIndex, count - 1);
         int columns = count + (details.showYesterday ? 1 : 0);
         int width = Math.max(getResources().getDisplayMetrics().widthPixels - dp(60),
                 dp(82) * Math.max(1, columns));
 
-        // Leave room below the low-temperature labels for the rain probability band when original.
-        int height = dp(combinedMode ? 316 : 340);
+        int height = dp(316);
         ForecastChartView chart = new ForecastChartView(this, days, zone,
                 details.showYesterday ? yesterdayLabel() : null, details.yesterdayDateLabel,
-                width, height, details::toggleDay);
+                width, height, details::openDay);
         chart.setUseInches(isPrecipitationInches());
-        chart.setCombinedMode(combinedMode, CombinedForecastData.PRECIP_STYLE_LINE);
         details.lineChart = chart;
         forecastPreview.registerChart(chart);
 
@@ -1575,11 +1566,7 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
         chartScroller.setFillViewport(true);
         chartScroller.setContentDescription(UiTranslations.text(this, "Line forecast"));
         chartScroller.addView(chart, new FrameLayout.LayoutParams(width, height));
-        lineBody.addView(chartScroller, new LinearLayout.LayoutParams(-1, height));
-        LinearLayout.LayoutParams detailLp = new LinearLayout.LayoutParams(-1, -2);
-        detailLp.topMargin = dp(10);
-        lineBody.addView(lineDetailHost, detailLp);
-        View linePanel = card(lineBody, dp(26));
+        linePanel.addView(chartScroller, new LinearLayout.LayoutParams(-1, height));
         LinearLayout list = buildTenDayList(days, zone, details);
         FrameLayout modes = new FrameLayout(this);
         modes.addView(linePanel, new FrameLayout.LayoutParams(-1, -2));
@@ -1589,15 +1576,27 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
         pageContent().addView(modes, modesLp);
         String savedMode = normalizeDailyMode(getSharedPreferences(UI_PREFS, MODE_PRIVATE)
                 .getString(PREF_DAILY_MODE, "list"));
-        applyDailyMode(lineButton, listButton, linePanel, list, savedMode);
+        applyDailyMode(lineButton, listButton, modeIndicator, linePanel, list, chart,
+                savedMode, false);
+        buttonRow.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            View selected = lineButton.isSelected() ? lineButton : listButton;
+            ViewGroup.LayoutParams params = modeIndicator.getLayoutParams();
+            if (params.width != selected.getWidth()) {
+                params.width = selected.getWidth();
+                modeIndicator.setLayoutParams(params);
+            }
+            modeIndicator.animate().cancel();
+            modeIndicator.setTranslationX(selected.getLeft());
+        });
         if (isDailyForecastVisible()) details.loadVisibleHistory();
-        details.setDailyMode(savedMode);
+        if (isDailyForecastVisible()) details.restoreOpenDay();
         View.OnClickListener selectMode = v -> {
+            if (v.isSelected()) return;
             String nextMode = v == lineButton ? "line" : "list";
             getSharedPreferences(UI_PREFS, MODE_PRIVATE).edit()
                     .putString(PREF_DAILY_MODE, nextMode).apply();
-            applyDailyMode(lineButton, listButton, linePanel, list, nextMode);
-            details.setDailyMode(nextMode);
+            applyDailyMode(lineButton, listButton, modeIndicator, linePanel, list, chart,
+                    nextMode, animationsAllowed());
             modes.requestLayout();
             if (forecastPageHost != null) forecastPageHost.requestLayout();
         };
@@ -1610,48 +1609,26 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
         return "list";
     }
 
-    private int normalizedCombinedTodayRange() {
-        return combinedTodayRange == COMBINED_RANGE_FULL_DAY
-                ? COMBINED_RANGE_FULL_DAY : MINUTE_RANGE_SIX_HOURS;
-    }
-
-    private TextView combinedTodayRangeButton(String label) {
-        TextView button = text(label, 11, true, WHITE);
-        button.setGravity(Gravity.CENTER);
-        button.setClickable(true);
-        button.setFocusable(true);
-        button.setMinWidth(dp(44));
-        button.setPadding(dp(11), 0, dp(11), 0);
-        button.setMaxLines(1);
-        return button;
-    }
-
-    private void updateCombinedTodayRangeButton(TextView button, boolean selected, String description) {
-        button.setSelected(selected);
-        button.setTextColor(selected ? WHITE : Color.argb(195, 232, 244, 255));
-        button.setBackground(selected ? roundedBg(Color.argb(82, 115, 199, 255), dp(14))
-                : roundedBg(Color.TRANSPARENT, dp(14)));
-        String state = getString(selected ? R.string.settings_selected : R.string.settings_not_selected);
-        button.setContentDescription(UiTranslations.text(this, description) + ", " + state);
-        if (Build.VERSION.SDK_INT >= 30) button.setStateDescription(state);
-    }
-
     private boolean isDailyForecastVisible() {
         return dailyPageContent != null && this instanceof MainActivity
                 && ((MainActivity) this).activeForecastPageContent() == dailyPageContent;
     }
 
     private boolean shouldShowYesterday() {
-        return !OpenMeteoConfig.isOpenMeteo(this) && weatherPreferences.showYesterday();
+        boolean openMeteo = lastCurrentWeather == null ? OpenMeteoConfig.isOpenMeteo(this)
+                : lastCurrentWeather.has("_openMeteo");
+        boolean openWeather = lastCurrentWeather == null ? OpenMeteoConfig.isOpenWeather(this)
+                : lastCurrentWeather.has(OpenWeatherClient.META_KEY);
+        return !openMeteo && !openWeather && weatherPreferences.showYesterday();
     }
 
     void updateDailyHistory() {
-        if (dailyDetails == null || !dailyDetails.lineDetailHost.isAttachedToWindow()) return;
+        if (dailyDetails == null) return;
         if (dailyDetails.showYesterday != shouldShowYesterday()) {
             rerenderDailyPage();
         } else if (isDailyForecastVisible()) {
             dailyDetails.loadVisibleHistory();
-            dailyDetails.renderExpandedDay();
+            dailyDetails.refreshExpandedDay();
         }
     }
 
@@ -1661,7 +1638,7 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
         button.setClickable(true);
         button.setFocusable(true);
         button.setMinWidth(0);
-        button.setMinHeight(dp(48));
+        button.setMinHeight(dp(42));
         button.setMaxLines(1);
         button.setEllipsize(android.text.TextUtils.TruncateAt.END);
         button.setPadding(dp(6), 0, dp(6), 0);
@@ -1669,41 +1646,70 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
         return button;
     }
 
-    void applyDailyMode(
+    private void applyDailyMode(
             TextView lineButton,
             TextView listButton,
+            View indicator,
             View linePanel,
             View list,
-            String mode) {
+            ForecastChartView chart,
+            String mode,
+            boolean animate) {
         boolean line = "line".equals(mode);
-        linePanel.setVisibility(line ? View.VISIBLE : View.GONE);
-        list.setVisibility(line ? View.GONE : View.VISIBLE);
-        updateDailyModeButton(lineButton, line, "Line forecast");
-        updateDailyModeButton(listButton, !line, "List forecast");
+        updateForecastModeButton(lineButton, line, "Line forecast");
+        updateForecastModeButton(listButton, !line, "List forecast");
+
+        View incoming = line ? linePanel : list;
+        View outgoing = line ? list : linePanel;
+        outgoing.animate().cancel();
+        incoming.animate().cancel();
+        outgoing.setVisibility(View.GONE);
+        incoming.setVisibility(View.VISIBLE);
+        if (tileWeatherOverlay != null) tileWeatherOverlay.markExposureDirty();
+
+        View selected = line ? lineButton : listButton;
+        ViewGroup.LayoutParams params = indicator.getLayoutParams();
+        if (selected.getWidth() > 0 && params.width != selected.getWidth()) {
+            params.width = selected.getWidth();
+            indicator.setLayoutParams(params);
+        }
+        float targetX = selected.getLeft();
+        indicator.animate().cancel();
+        if (animate) {
+            indicator.animate()
+                    .translationX(targetX)
+                    .setDuration(220L)
+                    .setInterpolator(new DecelerateInterpolator(1.6f))
+                    .start();
+            incoming.setAlpha(0f);
+            incoming.setTranslationY(dp(10));
+            incoming.animate()
+                    .alpha(1f)
+                    .translationY(0f)
+                    .setUpdateListener(animation -> {
+                        if (tileWeatherOverlay != null && tileWeatherOverlay.needsPageScrollSync()) {
+                            tileWeatherOverlay.invalidate();
+                        }
+                    })
+                    .setDuration(200L)
+                    .setInterpolator(new DecelerateInterpolator(1.5f))
+                    .start();
+        } else {
+            indicator.setTranslationX(targetX);
+            incoming.setAlpha(1f);
+            incoming.setTranslationY(0f);
+        }
+        chart.playRevealAnimation(line && animate);
     }
 
     void updateDailyModeButton(TextView button, boolean selected, String label) {
         button.setSelected(selected);
-        button.setAlpha(selected ? 1f : 0.76f);
+        button.setAlpha(selected ? 1f : 0.72f);
         button.setTextColor(selected ? WHITE : Color.argb(210, 255, 255, 255));
-        button.setBackground(segmentedButtonBackground(selected));
+        button.setBackground(null);
         String state = getString(selected ? R.string.settings_selected : R.string.settings_not_selected);
         button.setContentDescription(UiTranslations.text(this, label) + ", " + state);
         if (Build.VERSION.SDK_INT >= 30) button.setStateDescription(state);
-    }
-
-    StateListDrawable segmentedButtonBackground(boolean selected) {
-        StateListDrawable states = new StateListDrawable();
-        int pressed = selected
-                ? Color.argb(92, 255, 255, 255)
-                : Color.argb(34, 255, 255, 255);
-        int normal = selected
-                ? Color.argb(66, 255, 255, 255)
-                : Color.TRANSPARENT;
-        states.addState(new int[]{android.R.attr.state_pressed}, roundedBg(pressed, dp(19)));
-        states.addState(new int[]{android.R.attr.state_focused}, roundedBg(pressed, dp(19)));
-        states.addState(new int[]{}, roundedBg(normal, dp(19)));
-        return states;
     }
 
     LinearLayout buildTenDayList(
@@ -1737,15 +1743,15 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
         boolean yesterday = dayIndex == YESTERDAY_INDEX;
         LinearLayout item = new LinearLayout(this);
         item.setOrientation(LinearLayout.VERTICAL);
-        item.setPadding(dp(13), dp(6), dp(13), dp(6));
         item.setBackground(newGlassDrawable(dp(25), false));
+        registerWeatherSurfaceTile(item, dp(25));
 
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setMinimumHeight(dp(64));
-        row.setPadding(dp(6), dp(8), dp(4), dp(8));
+        row.setMinimumHeight(dp(76));
+        row.setPadding(dp(19), dp(14), dp(17), dp(14));
         row.setFocusable(true);
-        row.setBackground(previewTargetBackground(dp(16)));
+        row.setBackground(previewTargetBackground(dp(25)));
 
         String dayText = yesterday ? yesterdayLabel()
                 : dayIndex == 0 ? "Today" : capitalizedDayLabel(day, zone);
@@ -1758,8 +1764,11 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
         dayLabels.addView(date);
         row.addView(dayLabels, new LinearLayout.LayoutParams(0, -2, 1));
 
+        DayGlyphSpec glyphSpec = yesterday ? null : resolveDayGlyph(day);
         View glyph = yesterday ? new FrameLayout(this)
-                : new WeatherGlyphView(this, SceneSpec.glyphCondition(day.optJSONObject("daytimeForecast")), true);
+                : new WeatherGlyphView(this,
+                        SceneSpec.glyphCondition(glyphSpec == null ? null : glyphSpec.weather),
+                        glyphSpec == null || glyphSpec.daytime);
         row.addView(glyph, new LinearLayout.LayoutParams(dp(34), dp(34)));
 
         int probability = dayProbability(day);
@@ -1774,20 +1783,17 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
         row.addView(temperatures, new LinearLayout.LayoutParams(dp(88), -2));
 
         ForecastDisclosureView disclosure = new ForecastDisclosureView(this);
+        disclosure.setRotation(getResources().getConfiguration().getLayoutDirection()
+                == View.LAYOUT_DIRECTION_RTL ? 90f : -90f);
         LinearLayout.LayoutParams disclosureLp = new LinearLayout.LayoutParams(dp(32), dp(40));
         disclosureLp.setMarginStart(dp(4));
         row.addView(disclosure, disclosureLp);
 
-        row.setOnClickListener(v -> details.toggleDay(dayIndex));
+        row.setOnClickListener(v -> details.openDay(dayIndex));
         makeChildrenUnimportant(row);
-        item.addView(row);
+        item.addView(row, new LinearLayout.LayoutParams(-1, -2));
 
-        LinearLayout detailHost = new LinearLayout(this);
-        detailHost.setOrientation(LinearLayout.VERTICAL);
-        item.addView(detailHost, new LinearLayout.LayoutParams(-1, -2));
         if (yesterday) {
-            details.yesterdayHost = detailHost;
-            details.yesterdayDisclosure = disclosure;
             details.yesterdayTile = new YesterdayTile(row, date, (FrameLayout) glyph, temperatures);
             row.setContentDescription(dayText + ", " + UiTranslations.text(this, "Show hourly details"));
         } else {
@@ -1795,7 +1801,6 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
                     sceneForForecastDay(day, dayIndex).condition, high, low, probability)
                     + ". " + UiTranslations.text(this, "Show hourly details"));
             forecastPreview.registerTarget(row, dayPreviewKey(dayIndex));
-            details.registerListDetailHost(dayIndex, detailHost, disclosure);
         }
 
         LinearLayout.LayoutParams itemLp = new LinearLayout.LayoutParams(-1, -2);
@@ -1805,6 +1810,26 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
 
     private String dayTemperatureRange(Integer high, Integer low) {
         return (high == null ? "—" : high + "°") + "  " + (low == null ? "—" : low + "°");
+    }
+
+    private record DayGlyphSpec(JSONObject weather, boolean daytime) { }
+
+    private DayGlyphSpec resolveDayGlyph(JSONObject day) {
+        if (day == null) return null;
+        JSONObject daytime = day.optJSONObject("daytimeForecast");
+        if (daytime != null && !"Unknown".equals(SceneSpec.glyphCondition(daytime))) {
+            return new DayGlyphSpec(daytime, safeBoolean(daytime, "isDaytime", true));
+        }
+        if (!"Unknown".equals(SceneSpec.glyphCondition(day))) {
+            return new DayGlyphSpec(day, safeBoolean(day, "isDaytime", true));
+        }
+        JSONObject nighttime = day.optJSONObject("nighttimeForecast");
+        if (nighttime != null && !"Unknown".equals(SceneSpec.glyphCondition(nighttime))) {
+            return new DayGlyphSpec(nighttime, safeBoolean(nighttime, "isDaytime", false));
+        }
+        if (daytime != null) return new DayGlyphSpec(daytime, safeBoolean(daytime, "isDaytime", true));
+        if (nighttime != null) return new DayGlyphSpec(nighttime, safeBoolean(nighttime, "isDaytime", false));
+        return new DayGlyphSpec(day, safeBoolean(day, "isDaytime", true));
     }
 
     private record YesterdayTile(View row, TextView caption, FrameLayout glyph, TextView temperatures) { }
@@ -1820,89 +1845,205 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
                 .format(RelativeDateTimeFormatter.Direction.LAST, RelativeDateTimeFormatter.AbsoluteUnit.DAY);
     }
 
+    /** Clips detail content to the height it occupies in the page during expansion. */
+    static final class ForecastExpansionHost extends LinearLayout {
+        private ValueAnimator heightAnimator;
+        private boolean expanded;
+        private int startHeight;
+        private float heightProgress;
+
+        ForecastExpansionHost(Context context) {
+            super(context);
+            setOrientation(VERTICAL);
+            setVisibility(GONE);
+        }
+
+        boolean isAnimatingHeight() {
+            return heightAnimator != null;
+        }
+
+        boolean isExpanded() {
+            return expanded;
+        }
+
+        void setExpanded(boolean value, boolean animate, Runnable onCollapsed) {
+            int visibleHeight = getVisibility() == VISIBLE ? getHeight() : 0;
+            ValueAnimator previous = heightAnimator;
+            heightAnimator = null;
+            if (previous != null) previous.cancel();
+
+            expanded = value;
+            setImportantForAccessibility(value ? IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                    : IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            if (!animate || !isAttachedToWindow() || (!value && visibleHeight == 0)) {
+                finishHeightChange(onCollapsed);
+                return;
+            }
+
+            startHeight = visibleHeight;
+            heightProgress = 0f;
+            setVisibility(VISIBLE);
+            ValueAnimator next = ValueAnimator.ofFloat(0f, 1f);
+            heightAnimator = next;
+            next.setDuration(value ? 270L : 230L);
+            next.setInterpolator(new DecelerateInterpolator(1.45f));
+            AnimationPace.paceAnimator(getContext(), next, this, animation -> {
+                heightProgress = (float) animation.getAnimatedValue();
+                requestLayout();
+            });
+            next.addListener(new AnimatorListenerAdapter() {
+                @Override public void onAnimationEnd(Animator animation) {
+                    if (animation != heightAnimator) return;
+                    heightAnimator = null;
+                    finishHeightChange(onCollapsed);
+                }
+            });
+            next.start();
+        }
+
+        private void finishHeightChange(Runnable onCollapsed) {
+            setVisibility(expanded ? VISIBLE : GONE);
+            if (!expanded && onCollapsed != null) onCollapsed.run();
+            requestLayout();
+        }
+
+        @Override protected void onMeasure(int widthSpec, int heightSpec) {
+            super.onMeasure(widthSpec, heightSpec);
+            if (heightAnimator != null) {
+                int endHeight = expanded ? getMeasuredHeight() : 0;
+                int height = Math.round(startHeight + (endHeight - startHeight) * heightProgress);
+                setMeasuredDimension(getMeasuredWidthAndState(), height);
+            }
+        }
+
+        @Override public boolean dispatchTouchEvent(MotionEvent event) {
+            return expanded && super.dispatchTouchEvent(event);
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            super.onDetachedFromWindow();
+            if (heightAnimator != null) heightAnimator.end();
+        }
+    }
+
     final class DayDetailCoordinator implements HourlyCoverageCoordinator {
         private final JSONArray days;
         private final JSONArray hours;
         private final ZoneId zone;
-        private final LinearLayout lineDetailHost;
         private final boolean showYesterday = shouldShowYesterday();
         private final LocalDate yesterdayDate;
         private final String yesterdayDateLabel;
         private HourlyWeatherHistory.Result history;
+        private JSONObject yesterdayWeather;
         private YesterdayTile yesterdayTile;
-        private LinearLayout yesterdayHost;
-        private ForecastDisclosureView yesterdayDisclosure;
-        private final ArrayList<LinearLayout> listDetailHosts = new ArrayList<>();
-        private final ArrayList<ForecastDisclosureView> disclosureViews = new ArrayList<>();
         private ForecastChartView lineChart;
+        private boolean selectingDay;
         private int expandedDay = -1;
-        private String dailyMode = "list";
 
-        DayDetailCoordinator(
-                JSONArray days,
-                JSONArray hours,
-                ZoneId zone,
-                LinearLayout lineDetailHost) {
+        DayDetailCoordinator(JSONArray days, JSONArray hours, ZoneId zone) {
             this.days = days;
             this.hours = hours;
             this.zone = zone;
-            this.lineDetailHost = lineDetailHost;
             yesterdayDate = LocalDate.now(zone).minusDays(1);
             yesterdayDateLabel = yesterdayDate.format(DateTimeFormatter.ofPattern("d MMM", Locale.getDefault()));
         }
 
-        void registerListDetailHost(int index, LinearLayout host, ForecastDisclosureView disclosure) {
-            while (listDetailHosts.size() <= index) listDetailHosts.add(null);
-            while (disclosureViews.size() <= index) disclosureViews.add(null);
-            listDetailHosts.set(index, host);
-            disclosureViews.set(index, disclosure);
+        void openDay(int index) {
+            if (!hasDay(index) || !isDailyForecastVisible() || forecastDaySheet != null) return;
+            expandedDayIndex = index;
+            restoreOpenDay();
         }
 
-        void setDailyMode(String mode) {
-            this.dailyMode = normalizeDailyMode(mode);
-            renderExpandedDay();
+        private boolean hasDay(int index) {
+            return index == YESTERDAY_INDEX ? showYesterday && yesterdayTile != null
+                    : index >= 0 && days != null && days.optJSONObject(index) != null;
         }
 
-        void toggleDay(int index) {
-            if (index == YESTERDAY_INDEX) {
-                if (yesterdayHost == null) return;
-            } else if (days == null || index < 0 || index >= days.length()) {
-                return;
-            }
-            boolean sameDay = expandedDay == index;
-            LocalDate previousTarget = expandedDay >= 0
-                    ? displayDate(days.optJSONObject(expandedDay), zone)
-                    : null;
-            expandedDay = sameDay ? -1 : index;
-            expandedDayIndex = expandedDay;
-            if (sameDay || index == YESTERDAY_INDEX) {
-                if (!sameDay) loadHistory(false);
-                forecastPreview.restore(sameDay);
-                if (previousTarget != null) hourlyCoverageQueue.cancel(hourlyPageState, previousTarget);
-                renderExpandedDay();
-                return;
-            }
+        private LocalDate dateForDay(int index) {
+            if (index == YESTERDAY_INDEX) return yesterdayDate;
+            return days == null ? null : displayDate(days.optJSONObject(index), zone);
+        }
 
-            JSONObject day = days.optJSONObject(index);
-            String label = index == 0 ? UiTranslations.text(WeatherOverviewRenderingActivity.this, "Today")
+        private int requestedDay() {
+            if (forecastDaySheetDate == null) return expandedDayIndex;
+            if (showYesterday && forecastDaySheetDate.equals(yesterdayDate)) return YESTERDAY_INDEX;
+            if (days == null) return -1;
+            int count = Math.min(days.length(), ForecastChartView.MAX_FORECAST_DAYS);
+            for (int i = 0; i < count; i++) {
+                if (forecastDaySheetDate.equals(dateForDay(i))) return i;
+            }
+            return -1;
+        }
+
+        void restoreOpenDay() {
+            int index = expandedDayIndex == -1 ? -1 : requestedDay();
+            if (!hasDay(index)) {
+                if (forecastDaySheet != null) dismissForecastDaySheet();
+                return;
+            }
+            expandedDay = index;
+            expandedDayIndex = index;
+            LocalDate target = dateForDay(index);
+            boolean yesterday = index == YESTERDAY_INDEX;
+            boolean today = LocalDate.now(zone).equals(target);
+            boolean opening = forecastDaySheet == null;
+            JSONObject day = yesterday ? null : days.optJSONObject(index);
+            String title = yesterday ? yesterdayLabel()
+                    : today || (target == null && index == 0)
+                    ? UiTranslations.text(WeatherOverviewRenderingActivity.this, "Today")
                     : capitalizedDayLabel(day, zone);
-            forecastPreview.select(
-                    dayPreviewKey(index),
-                    label,
-                    sceneForForecastDay(day, index),
-                    forecastDayUvIndex(day),
-                    true,
-                    day);
+            if (!today || !BuildConfig.FORECAST_WEATHER_DEMO) {
+                prepareDayDetails(yesterday ? null : target, yesterday || today);
+            }
+            if (opening) {
+                DayGlyphSpec glyphSpec = yesterday ? null : resolveDayGlyph(day);
+                JSONObject weather = yesterday ? yesterdayWeather
+                        : (glyphSpec == null ? null : glyphSpec.weather);
+                boolean glyphDaytime = yesterday
+                        ? safeBoolean(weather, "isDaytime", true)
+                        : (glyphSpec == null || glyphSpec.daytime);
+                View glyph = weather == null ? null : new WeatherGlyphView(
+                        WeatherOverviewRenderingActivity.this, SceneSpec.glyphCondition(weather),
+                        glyphDaytime);
+                Integer high = degreesOrNull(day == null ? null : day.optJSONObject("maxTemperature"));
+                Integer low = degreesOrNull(day == null ? null : day.optJSONObject("minTemperature"));
+                String subtitle = target == null ? "" : target.format(DateTimeFormatter.ofPattern(
+                        "d MMMM", AppLocaleManager.activeLocale(WeatherOverviewRenderingActivity.this)));
+                if (high != null || low != null) {
+                    if (!subtitle.isEmpty()) subtitle += "  ·  ";
+                    subtitle += dayTemperatureRange(high, low);
+                }
+                forecastDaySheetDate = target;
+                forecastDaySheet = new ForecastDaySheet(WeatherOverviewRenderingActivity.this,
+                        title, subtitle, glyph, daySheetScene(index),
+                        WeatherOverviewRenderingActivity.this::onForecastDaySheetDismissed);
+                forecastDaySheet.show();
+                if (isForecastDaySheetShowing() && !yesterday) {
+                    forecastPreview.select(dayPreviewKey(index), title, daySheetScene(index),
+                            forecastDayUvIndex(day), true, day);
+                }
+            }
+            refreshExpandedDay();
+        }
 
-            LocalDate target = displayDate(day, zone);
-            if (LocalDate.now(zone).equals(target)) loadHistory(false);
-            // Queue coverage before rendering so the loading state is visible immediately.
-            ensureHourlyCoverage(target, this);
-            renderExpandedDay();
+        private SceneSpec daySheetScene(int index) {
+            if (index != YESTERDAY_INDEX) return sceneForForecastDay(days.optJSONObject(index), index);
+            return yesterdayWeather == null ? forecastPreview.currentScene() : sceneForHour(yesterdayWeather);
+        }
+
+        private void prepareDayDetails(LocalDate target, boolean includeHistory) {
+            selectingDay = true;
+            try {
+                if (includeHistory) loadHistory(false);
+                // Requests may report cached coverage before the tapped day is rendered.
+                if (target != null) ensureHourlyCoverage(target, this);
+            } finally {
+                selectingDay = false;
+            }
         }
 
         public void onHourlyCoverageChanged() {
-            if (expandedDay < 0) return;
+            if (selectingDay || expandedDay < 0 || dailyDetails != this) return;
             refreshExpandedDay();
         }
 
@@ -1912,7 +2053,7 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
         }
 
         private void loadVisibleHistory() {
-            if (showYesterday || isTodayExpanded()) loadHistory(false);
+            if (showYesterday || (isTodayExpanded() && !BuildConfig.FORECAST_WEATHER_DEMO)) loadHistory(false);
         }
 
         private void loadHistory(boolean retry) {
@@ -1936,83 +2077,100 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
             tile.caption().setText(caption);
             tile.temperatures().setText(dayTemperatureRange(summary.high(), summary.low()));
             tile.glyph().removeAllViews();
-            JSONObject weather = summary.representativeHour();
-            if (weather != null) {
+            yesterdayWeather = summary.representativeHour();
+            if (yesterdayWeather != null) {
                 tile.glyph().addView(new WeatherGlyphView(WeatherOverviewRenderingActivity.this,
-                        SceneSpec.glyphCondition(weather), safeBoolean(weather, "isDaytime", true)),
+                        SceneSpec.glyphCondition(yesterdayWeather),
+                        safeBoolean(yesterdayWeather, "isDaytime", true)),
                         new FrameLayout.LayoutParams(-1, -1));
             }
             tile.row().setContentDescription(dailyRowDescription(yesterdayLabel() + ", " + caption,
-                    description(weather), summary.high(), summary.low(), -1)
+                    description(yesterdayWeather), summary.high(), summary.low(), -1)
                     + ". " + UiTranslations.text(WeatherOverviewRenderingActivity.this, "Show hourly details"));
         }
 
         private void onHistoryChanged() {
             if (dailyDetails != this) return;
             if (showYesterday) bindHistorySummary();
-            if (expandedDay == YESTERDAY_INDEX || isTodayExpanded()) refreshExpandedDay();
+            if (!selectingDay && (expandedDay == YESTERDAY_INDEX
+                    || (isTodayExpanded() && !BuildConfig.FORECAST_WEATHER_DEMO))) {
+                refreshExpandedDay();
+            }
         }
 
         private void refreshExpandedDay() {
-            boolean keepScroll = mainScroll != null && isDailyForecastVisible();
-            int pageScrollY = keepScroll ? mainScroll.getScrollY() : 0;
-            renderExpandedDay();
-            if (keepScroll) {
-                mainScroll.post(() -> {
-                    if (isDailyForecastVisible()) mainScroll.scrollTo(0, pageScrollY);
-                });
-            }
-        }
+            ForecastDaySheet sheet = forecastDaySheet;
+            if (dailyDetails != this || sheet == null || !sheet.isShowing()
+                    || expandedDay == -1 || renderingExpandedDay) return;
 
-        private void renderExpandedDay() {
-            boolean previousRendering = renderingExpandedDay;
+            int scrollY = sheet.scroller().getScrollY();
             renderingExpandedDay = true;
             try {
                 if (lineChart != null) lineChart.setExpandedDay(expandedDay);
-                if (yesterdayHost != null) {
-                    yesterdayDisclosure.setExpanded(expandedDay == YESTERDAY_INDEX);
-                    clearDetailHost(yesterdayHost);
-                }
-                for (int i = 0; i < disclosureViews.size(); i++) {
-                    ForecastDisclosureView disclosure = disclosureViews.get(i);
-                    if (disclosure != null) disclosure.setExpanded(i == expandedDay);
-                }
-                clearDetailHost(lineDetailHost);
-                lineDetailHost.setVisibility(View.GONE);
-                for (LinearLayout host : listDetailHosts) {
-                    if (host != null) clearDetailHost(host);
-                }
-                if (expandedDay == -1) return;
-
-                View detail = buildDayHourlyDetail(
-                        expandedDay, days, hours, zone, hourlyDiagnostic(lastHourlyWeather), this);
-                if ("list".equals(dailyMode)) {
-                    LinearLayout host = expandedDay == YESTERDAY_INDEX ? yesterdayHost
-                            : expandedDay < listDetailHosts.size() ? listDetailHosts.get(expandedDay) : null;
-                    if (host != null) {
-                        LinearLayout.LayoutParams detailLp = new LinearLayout.LayoutParams(-1, -2);
-                        detailLp.topMargin = dp(10);
-                        host.addView(detail, detailLp);
-                        return;
-                    }
-                }
-                if ("line".equals(dailyMode)) {
-                    lineDetailHost.addView(detail, new LinearLayout.LayoutParams(-1, -2));
-                    lineDetailHost.setVisibility(View.VISIBLE);
+                clearForecastSheetContent(sheet);
+                View detail = buildDayHourlyDetail(expandedDay, days, hours, zone,
+                        hourlyDiagnostic(lastHourlyWeather), this, sheet);
+                sheet.content().addView(detail, new LinearLayout.LayoutParams(-1, -2));
+                if (scrollY > 0) {
+                    sheet.scroller().post(() -> {
+                        if (sheet == forecastDaySheet) sheet.scroller().scrollTo(0, scrollY);
+                    });
                 }
             } finally {
-                renderingExpandedDay = previousRendering;
+                renderingExpandedDay = false;
             }
-        }
-
-        private void clearDetailHost(LinearLayout host) {
-            forecastPreview.removeViewBindings(host);
-            removePageGlassDrawables(host.getChildAt(0));
-            host.removeAllViews();
         }
     }
 
-    private record TemperatureOverlaySeries(long[] epochs, double[] temperatures, String[] labels) { }
+    boolean isForecastDaySheetShowing() {
+        return forecastDaySheet != null && forecastDaySheet.isShowing();
+    }
+
+    void setForecastDaySheetPaused(boolean paused) {
+        if (forecastDaySheet != null) forecastDaySheet.setActivityPaused(paused);
+    }
+
+    void setForecastDaySheetAnimationFrameIntervalMs(long intervalMs) {
+        if (forecastDaySheet != null) forecastDaySheet.setAnimationFrameIntervalMs(intervalMs);
+    }
+
+    void setForecastDaySheetSkyRenderScale(float scale) {
+        if (forecastDaySheet != null) forecastDaySheet.setSkyRenderScale(scale);
+    }
+
+    void dismissForecastDaySheet() {
+        if (forecastDaySheet == null) {
+            expandedDayIndex = -1;
+            return;
+        }
+        forecastDaySheet.dismiss();
+    }
+
+    private void onForecastDaySheetDismissed(ForecastDaySheet sheet) {
+        if (sheet != forecastDaySheet) return;
+        clearForecastSheetContent(sheet);
+        LocalDate target = forecastDaySheetDate;
+        forecastDaySheet = null;
+        forecastDaySheetDate = null;
+        expandedDayIndex = -1;
+        if (dailyDetails != null) {
+            dailyDetails.expandedDay = -1;
+            if (dailyDetails.lineChart != null) dailyDetails.lineChart.setExpandedDay(-1);
+        }
+        if (target != null) hourlyCoverageQueue.cancel(hourlyPageState, target);
+        if (!isFinishing() && !isDestroyed() && forecastPreview.isPreviewing()) {
+            forecastPreview.restore(false);
+        }
+    }
+
+    private void clearForecastSheetContent(ForecastDaySheet sheet) {
+        LinearLayout content = sheet.content();
+        if (content == null) return;
+        forecastPreview.removeViewBindings(content);
+        if (sheet.overlay() != null) sheet.overlay().unregisterSubtree(content);
+        removePageGlassDrawables(content);
+        content.removeAllViews();
+    }
 
     View buildDayHourlyDetail(
             int dayIndex,
@@ -2020,48 +2178,33 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
             JSONArray hours,
             ZoneId zone,
             String hourlyDiagnostic,
-            DayDetailCoordinator coordinator) {
+            DayDetailCoordinator coordinator,
+            ForecastDaySheet sheet) {
+        TileWeatherOverlayView overlay = sheet.overlay();
+        SceneSpec dayScene = coordinator.daySheetScene(dayIndex);
         LinearLayout detail = new LinearLayout(this);
         detail.setOrientation(LinearLayout.VERTICAL);
-        detail.setPadding(dp(14), dp(14), dp(14), dp(16));
-        detail.setBackground(newGlassDrawable(dp(18), true));
+        detail.setPadding(0, 0, 0, dp(4));
 
-        boolean combinedMode = weatherPreferences.combinedForecastMode();
         boolean yesterday = dayIndex == YESTERDAY_INDEX;
         Instant now = Instant.now();
         LocalDate today = now.atZone(zone).toLocalDate();
         JSONObject day = yesterday || days == null ? null : days.optJSONObject(dayIndex);
         LocalDate targetDate = yesterday ? coordinator.yesterdayDate : displayDate(day, zone);
         boolean isToday = today.equals(targetDate);
+        boolean demoToday = BuildConfig.FORECAST_WEATHER_DEMO && isToday;
         String dayName = yesterday ? yesterdayLabel()
                 : isToday ? UiTranslations.text(this, "Today") : capitalizedDayLabel(day, zone);
-        String date = targetDate == null ? ""
-                : targetDate.format(DateTimeFormatter.ofPattern("d MMM", AppLocaleManager.activeLocale(this)));
-        if (combinedMode && isToday) {
-            LinearLayout headerRow = new LinearLayout(this);
-            headerRow.setOrientation(LinearLayout.HORIZONTAL);
-            headerRow.setGravity(Gravity.CENTER_VERTICAL);
-            TextView title = text(dayName + (date.isEmpty() ? "" : "  " + date), 14, true, WHITE);
-            title.setMaxLines(1);
-            title.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            headerRow.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
-            addCombinedTodayRangeToggle(headerRow, coordinator);
-            detail.addView(headerRow, new LinearLayout.LayoutParams(-1, -2));
-        } else {
-            TextView title = text(dayName
-                    + (date.isEmpty() ? "" : "  " + date) + "  •  "
-                    + UiTranslations.text(this, "Hourly"), 14, true, WHITE);
-            detail.addView(title);
-        }
-
-        HourlyWeatherHistory.Result history = yesterday || isToday ? coordinator.history : null;
-        List<JSONObject> matches = HourlyWeatherHistory.dayHours(yesterday ? null : hours,
-                history == null ? null : history.hours, targetDate, zone, now);
+        HourlyWeatherHistory.Result history = !demoToday && (yesterday || isToday) ? coordinator.history : null;
+        List<JSONObject> matches = demoToday ? ForecastWeatherDemo.todayHours(today, zone)
+                : HourlyWeatherHistory.dayHours(yesterday ? null : hours,
+                        history == null ? null : history.hours, targetDate, zone, now);
         HourlyPageState state = hourlyPageState;
-        boolean covered = !yesterday && state != null
+        boolean covered = demoToday || (!yesterday && state != null
                 && isHourlyStateCurrent(state)
-                && hourlyDateCovered(state, targetDate, zone);
+                && hourlyDateCovered(state, targetDate, zone));
         boolean loadingTarget = !yesterday && !covered && isHourlyCoverageLoadingFor(targetDate);
+        if (matches.isEmpty()) sheet.setScene(dayScene);
 
         if (yesterday) {
             TextView range = text("Available hours from the past 24 hours", 12, false, HOURLY_LABEL_COLOR);
@@ -2073,68 +2216,7 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
             }
         }
 
-        boolean minuteLoading = false;
-        MinuteForecastState readyMinuteState = null;
-        ZoneId readyMinuteZone = null;
-        Instant readyWindowStart = null;
-        Instant readyWindowEnd = null;
-        ArrayList<MinuteSegment> readyVisibleSegments = null;
-        if (combinedMode && isToday) {
-            int activeRange = normalizedCombinedTodayRange();
-            combinedTodayRange = activeRange;
-            MinuteForecastState minuteState = minuteForecastStateForCurrentScope();
-            if (minuteState == null) {
-                ensureMinuteForecast(false);
-                minuteState = minuteForecastStateForCurrentScope();
-            }
-            if (activeRange != COMBINED_RANGE_FULL_DAY) {
-                if (minuteState == null || minuteState.loading) {
-                    minuteLoading = true;
-                } else if (minuteState.response != null) {
-                    ZoneId graphZone = zone != null ? zone : minuteResponseZone(minuteState.response);
-                    Instant windowStart = now;
-                    Instant windowEnd = windowStart.plus(Duration.ofHours(activeRange));
-                    ArrayList<MinuteSegment> visible = minuteSegments(
-                            minuteState.response, windowStart, activeRange);
-                    if (!visible.isEmpty()) {
-                        readyMinuteState = minuteState;
-                        readyMinuteZone = graphZone;
-                        readyWindowStart = windowStart;
-                        readyWindowEnd = windowEnd;
-                        readyVisibleSegments = visible;
-                    } else {
-                        TextView note = text(
-                                "No returned segments fall inside the selected six-hour range. Showing Today’s hourly forecast.",
-                                12, false, HOURLY_LABEL_COLOR);
-                        note.setPadding(0, dp(8), 0, dp(2));
-                        detail.addView(note);
-                    }
-                } else {
-                    String errorText = minuteState.errorMessage.isEmpty()
-                            ? "Minute precipitation is unavailable right now."
-                            : minuteState.errorMessage;
-                    TextView note = text(errorText, 12, false, HOURLY_LABEL_COLOR);
-                    note.setPadding(0, dp(8), 0, dp(2));
-                    detail.addView(note);
-                    if (!minuteState.unsupported) {
-                        Button retry = button("Retry minute forecast");
-                        retry.setContentDescription(UiTranslations.text(this, "Retry minute forecast"));
-                        retry.setOnClickListener(v -> ensureMinuteForecast(true));
-                        LinearLayout.LayoutParams retryLp = new LinearLayout.LayoutParams(-2, dp(40));
-                        retryLp.topMargin = dp(6);
-                        detail.addView(retry, retryLp);
-                    }
-                }
-            }
-        }
-        boolean minuteModeActive = minuteLoading || readyMinuteState != null;
-
         if (loadingTarget && matches.isEmpty()) {
-            if (minuteModeActive) {
-                addCombinedMinuteContent(detail, dayName, minuteLoading, readyVisibleSegments,
-                        matches, hours, readyMinuteZone, readyWindowStart, readyWindowEnd, -1, null);
-                return detail;
-            }
             LinearLayout loading = new LinearLayout(this);
             loading.setOrientation(LinearLayout.HORIZONTAL);
             loading.setGravity(Gravity.CENTER_VERTICAL);
@@ -2155,11 +2237,6 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
         }
 
         if (matches.isEmpty()) {
-            if (minuteModeActive) {
-                addCombinedMinuteContent(detail, dayName, minuteLoading, readyVisibleSegments,
-                        matches, hours, readyMinuteZone, readyWindowStart, readyWindowEnd, -1, null);
-                return detail;
-            }
             if (history != null && history.loading) {
                 addHistoryStatus(detail, history, coordinator, false);
                 return detail;
@@ -2202,7 +2279,7 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
         }
 
         int count = matches.size();
-        int currentHour = isToday ? HourlyWeatherHistory.currentHour(matches, now) : -1;
+        int currentHour = isToday && !demoToday ? HourlyWeatherHistory.currentHour(matches, now) : -1;
         int defaultHour = yesterday ? count - 1 : currentHour;
         double[] temperatures = new double[count];
         double[] rainAmounts = new double[count];
@@ -2227,163 +2304,165 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
             rainLabels[i] = precipitationAmountLabel(rainAmounts[i]);
             times[i] = i == currentHour ? UiTranslations.text(this, "Now") : hourLabel(hour, zone);
             temperatureLabels[i] = temperature == null ? "—" : temperature + "°";
-            keys[i] = hourPreviewKey(hour);
+            keys[i] = (demoToday ? "demo:" : "") + hourPreviewKey(hour);
             descriptions[i] = (i == currentHour ? times[i] + ", " : "")
                     + hourPreviewLabel(hour, zone) + ", " + UiTranslations.text(this, description(hour))
                     + ", " + (temperature == null ? "—" : temperature + temperatureUnitSymbol())
                     + ", " + UiTranslations.text(this, "Precipitation") + " " + formatQpf(qpf);
         }
 
-        LinearLayout selectedDetails = new LinearLayout(this);
-        selectedDetails.setOrientation(LinearLayout.VERTICAL);
-        selectedDetails.setVisibility(View.GONE);
-        if (minuteModeActive) {
-            int sampleIndex = currentHour >= 0 ? currentHour : 0;
-            int hourlyStripHeight = measureHourlyStripHeight(
-                    matches.get(sampleIndex),
-                    times[sampleIndex],
-                    temperatureLabels[sampleIndex],
-                    probability(matches.get(sampleIndex)));
-            int selectedHour = defaultHour;
-            String activeKey = forecastPreview.selectionKey();
-            for (int i = 0; i < keys.length; i++) {
-                if (keys[i].equals(activeKey)) {
-                    selectedHour = i;
-                    break;
-                }
+        int selectedHour = defaultHour;
+        String activeKey = forecastPreview.selectionKey();
+        for (int i = 0; i < keys.length; i++) {
+            if (keys[i].equals(activeKey)) {
+                selectedHour = i;
+                break;
             }
-            final JSONObject[] shownDetailHour = {selectedHour >= 0 ? matches.get(selectedHour) : null};
-            if (shownDetailHour[0] != null) {
-                selectedDetails.setVisibility(View.VISIBLE);
-                selectedDetails.addView(buildSelectedDayHourDetail(shownDetailHour[0], zone),
-                        new LinearLayout.LayoutParams(-1, -2));
-            }
-            java.util.function.LongConsumer onMinuteScrub = selectedMillis -> {
-                JSONObject matched = findMatchingHour(matches, hours, zone, selectedMillis);
-                if (matched != null && matched != shownDetailHour[0]) {
-                    shownDetailHour[0] = matched;
-                    removePageGlassDrawables(selectedDetails);
-                    selectedDetails.removeAllViews();
-                    selectedDetails.setVisibility(View.VISIBLE);
-                    selectedDetails.addView(buildSelectedDayHourDetail(matched, zone),
-                            new LinearLayout.LayoutParams(-1, -2));
-                }
-            };
-            addCombinedMinuteContent(detail, dayName, minuteLoading, readyVisibleSegments,
-                    matches, hours, readyMinuteZone, readyWindowStart, readyWindowEnd,
-                    hourlyStripHeight, onMinuteScrub);
-            LinearLayout.LayoutParams selectedLp = new LinearLayout.LayoutParams(-1, -2);
-            selectedLp.topMargin = dp(12);
-            detail.addView(selectedDetails, selectedLp);
-        } else {
-            ArrayList<ForecastDisclosureView> hourDisclosures = new ArrayList<>();
-            ArrayList<LinearLayout> hourDetailCells = new ArrayList<>();
-            GestureHorizontalScrollView hourlyScroller = new GestureHorizontalScrollView(this);
-            hourlyScroller.setHorizontalScrollBarEnabled(false);
-            hourlyScroller.setOverScrollMode(View.OVER_SCROLL_NEVER);
-            IntConsumer selectHour = index -> {
-                if (index == currentHour) {
-                    forecastPreview.restore(true);
-                } else {
-                    JSONObject hour = matches.get(index);
-                    forecastPreview.select(keys[index], hourPreviewLabel(hour, zone),
-                            SceneSpec.fromWeather(hour, safeBoolean(hour, "isDaytime", true)),
-                            safeInt(hour, "uvIndex", -1), false, hour);
-                }
-            };
-            IntConsumer applySelectedHourUi = index -> {
-                for (int i = 0; i < hourDisclosures.size(); i++) {
-                    boolean selected = i == index;
-                    String action = UiTranslations.text(this,
-                            selected ? "Hide details ↑" : "Show details ↓");
-                    hourDisclosures.get(i).setExpanded(selected);
-                    hourDetailCells.get(i).setSelected(selected);
-                    hourDetailCells.get(i).setContentDescription(descriptions[i] + ". " + action);
-                }
-                removePageGlassDrawables(selectedDetails);
-                selectedDetails.removeAllViews();
-                selectedDetails.setVisibility(index < 0 ? View.GONE : View.VISIBLE);
-                if (index >= 0) {
-                    selectedDetails.addView(buildSelectedDayHourDetail(matches.get(index), zone),
-                            new LinearLayout.LayoutParams(-1, -2));
-                    View cell = hourDetailCells.get(index);
-                    hourlyScroller.post(() -> hourlyScroller.smoothScrollTo(
-                            cell.getLeft() + (cell.getWidth() - hourlyScroller.getWidth()) / 2, 0));
-                }
-            };
-            HourlyDayChartView chart = new HourlyDayChartView(this, temperatures, rainAmounts,
-                    times, temperatureLabels, rainLabels, descriptions, keys, defaultHour, selectHour,
-                    applySelectedHourUi);
-            if (combinedMode) {
-                chart.setCombinedOverlay(true, CombinedForecastData.PRECIP_STYLE_LINE, useInches);
-            }
-            String legend = getString(R.string.forecast_temperature) + " " + temperatureUnitSymbol();
-            if (chart.hasRain()) legend += "   ·   " + UiTranslations.text(this, "Precipitation")
-                    + " " + (useInches ? "in" : "mm");
-            TextView legendView = text(legend, 12, false, HOURLY_LABEL_COLOR);
-            legendView.setMaxLines(1);
-            legendView.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            legendView.setPadding(0, dp(8), 0, 0);
-            detail.addView(legendView);
-
-            detail.addView(chart, new LinearLayout.LayoutParams(-1, -2));
-
-            LinearLayout hourlyRow = new LinearLayout(this);
-            hourlyRow.setOrientation(LinearLayout.HORIZONTAL);
-            hourlyRow.setPadding(dp(2), dp(6), dp(2), dp(8));
-            for (int i = 0; i < count; i++) {
-                JSONObject hour = matches.get(i);
-                LinearLayout cell = new LinearLayout(this);
-                cell.setOrientation(LinearLayout.VERTICAL);
-                cell.setGravity(Gravity.CENTER_HORIZONTAL);
-                cell.setPadding(dp(7), dp(8), dp(7), dp(9));
-                TextView time = text(times[i], 13, true, HOURLY_LABEL_COLOR);
-                time.setGravity(Gravity.CENTER);
-                LinearLayout hourHeading = new LinearLayout(this);
-                hourHeading.setGravity(Gravity.CENTER_VERTICAL);
-                hourHeading.addView(time, new LinearLayout.LayoutParams(0, dp(25), 1f));
-                ForecastDisclosureView disclosure = new ForecastDisclosureView(this, true);
-                LinearLayout.LayoutParams disclosureLp = new LinearLayout.LayoutParams(dp(12), dp(24));
-                disclosureLp.leftMargin = dp(2);
-                hourHeading.addView(disclosure, disclosureLp);
-                cell.addView(hourHeading, new LinearLayout.LayoutParams(-1, dp(25)));
-                hourDisclosures.add(disclosure);
-                WeatherGlyphView glyph = new WeatherGlyphView(this,
-                        SceneSpec.glyphCondition(hour), safeBoolean(hour, "isDaytime", true));
-                LinearLayout.LayoutParams glyphLp = new LinearLayout.LayoutParams(dp(26), dp(26));
-                glyphLp.topMargin = dp(4);
-                glyphLp.bottomMargin = dp(4);
-                cell.addView(glyph, glyphLp);
-                TextView temperature = text(temperatureLabels[i], 17, true, WHITE);
-                temperature.setGravity(Gravity.CENTER);
-                cell.addView(temperature);
-                int chance = probability(hour);
-                TextView rain = text(chance < 0 ? "—" : chance + "%", 12, false, ACCENT_BLUE);
-                rain.setGravity(Gravity.CENTER);
-                rain.setPadding(0, dp(3), 0, 0);
-                cell.addView(rain);
-                hourDetailCells.add(cell);
-                int hourIndex = i;
-                cell.setFocusable(true);
-                cell.setOnClickListener(v -> selectHour.accept(hourIndex));
-                makeChildrenUnimportant(cell);
-                cell.setContentDescription(descriptions[i]
-                        + ". " + UiTranslations.text(this, "Show details ↓"));
-                cell.setBackground(dayHourlyCellBackground());
-                LinearLayout.LayoutParams cellLp = new LinearLayout.LayoutParams(dp(84), -2);
-                cellLp.leftMargin = dp(2);
-                cellLp.rightMargin = dp(2);
-                hourlyRow.addView(cell, cellLp);
-            }
-            hourlyScroller.addView(hourlyRow, new HorizontalScrollView.LayoutParams(-2, -2));
-            LinearLayout.LayoutParams hourlyLp = new LinearLayout.LayoutParams(-1, -2);
-            hourlyLp.topMargin = dp(10);
-            detail.addView(hourlyScroller, hourlyLp);
-            LinearLayout.LayoutParams selectedLp = new LinearLayout.LayoutParams(-1, -2);
-            selectedLp.topMargin = dp(12);
-            detail.addView(selectedDetails, selectedLp);
-            forecastPreview.registerHourlyChart(chart);
         }
+
+        ForecastExpansionHost selectedDetails = new ForecastExpansionHost(this);
+        selectedDetails.setPadding(0, dp(4), 0, 0);
+        int chartRadius = dp(14);
+        LinearLayout chartCard = new LinearLayout(this);
+        chartCard.setOrientation(LinearLayout.VERTICAL);
+        chartCard.setPadding(dp(7), dp(8), dp(7), dp(2));
+        chartCard.setBackground(roundedBg(Color.argb(26, 6, 21, 43), chartRadius));
+
+        ArrayList<ForecastDisclosureView> hourDisclosures = new ArrayList<>();
+        ArrayList<LinearLayout> hourDetailCells = new ArrayList<>();
+        GestureHorizontalScrollView hourlyScroller = new GestureHorizontalScrollView(this);
+        hourlyScroller.setHorizontalScrollBarEnabled(false);
+        hourlyScroller.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        hourlyScroller.setOnScrollChangeListener((v, x, y, oldX, oldY) -> {
+            if (overlay.needsPageScrollSync()) overlay.invalidate();
+        });
+        final HourlyDayChartView[] chartRef = new HourlyDayChartView[1];
+        IntConsumer selectHour = index -> {
+            HourlyDayChartView activeChart = chartRef[0];
+            if (activeChart != null && index == activeChart.selectedHour() && index == defaultHour) {
+                if (forecastPreview.isPreviewing()
+                        && keys[index].equals(forecastPreview.selectionKey())) {
+                    forecastPreview.restore(true);
+                }
+                activeChart.collapseSelection();
+                return;
+            }
+            if (index == currentHour) {
+                forecastPreview.restore(true);
+            } else {
+                JSONObject hour = matches.get(index);
+                String label = hourPreviewLabel(hour, zone);
+                if (demoToday) label = UiTranslations.text(this, "Weather demo") + " · " + label;
+                forecastPreview.select(keys[index], label,
+                        sceneForHour(hour), safeInt(hour, "uvIndex", -1), false, hour);
+            }
+        };
+        IntConsumer applySelectedHourUi = index -> {
+            for (int i = 0; i < hourDisclosures.size(); i++) {
+                boolean selected = i == index;
+                String action = UiTranslations.text(this,
+                        selected ? "Hide details ↑" : "Show details ↓");
+                hourDisclosures.get(i).setExpanded(selected);
+                hourDetailCells.get(i).setSelected(selected);
+                hourDetailCells.get(i).setContentDescription(descriptions[i] + ". " + action);
+            }
+            JSONObject selected = index < 0 ? null : matches.get(index);
+            SceneSpec selectedScene = selected == null ? dayScene : sceneForHour(selected);
+            sheet.setScene(selectedScene);
+            overlay.registerForecastTile(chartCard, chartRadius, selectedScene);
+            updateSelectedHourDetails(selectedDetails, selected, zone, overlay);
+            if (index >= 0) {
+                View cell = hourDetailCells.get(index);
+                hourlyScroller.post(() -> hourlyScroller.smoothScrollTo(
+                        cell.getLeft() + (cell.getWidth() - hourlyScroller.getWidth()) / 2, 0));
+            }
+        };
+        HourlyDayChartView chart = new HourlyDayChartView(this, temperatures, rainAmounts,
+                times, temperatureLabels, rainLabels, descriptions, keys, defaultHour, selectHour,
+                applySelectedHourUi);
+        chartRef[0] = chart;
+        String legend = getString(R.string.forecast_temperature) + " " + temperatureUnitSymbol();
+        if (chart.hasRain()) legend += "   ·   " + UiTranslations.text(this, "Precipitation")
+                + " " + (useInches ? "in" : "mm");
+        TextView legendView = text(legend, 12, false, HOURLY_LABEL_COLOR);
+        legendView.setMaxLines(1);
+        legendView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        legendView.setPadding(dp(8), 0, dp(8), 0);
+        chartCard.addView(legendView);
+        chartCard.addView(chart, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams chartLp = new LinearLayout.LayoutParams(-1, -2);
+        chartLp.topMargin = dp(9);
+        detail.addView(chartCard, chartLp);
+
+        LinearLayout hourlyRow = new LinearLayout(this);
+        hourlyRow.setOrientation(LinearLayout.HORIZONTAL);
+        hourlyRow.setPadding(dp(3), dp(11), dp(3), dp(15));
+        int hourWidth = dp(84);
+        int hourSidePadding = dp(7);
+        for (int i = 0; i < count; i++) {
+            JSONObject hour = matches.get(i);
+            LinearLayout cell = new LinearLayout(this);
+            cell.setOrientation(LinearLayout.VERTICAL);
+            cell.setGravity(Gravity.CENTER_HORIZONTAL);
+            cell.setPadding(hourSidePadding, dp(8), hourSidePadding, dp(9));
+            TextView time = text(times[i], 13, true, HOURLY_LABEL_COLOR);
+            time.setGravity(Gravity.CENTER);
+            LinearLayout hourHeading = new LinearLayout(this);
+            hourHeading.setGravity(Gravity.CENTER_VERTICAL);
+            hourHeading.addView(time, new LinearLayout.LayoutParams(0, dp(25), 1f));
+            ForecastDisclosureView disclosure = new ForecastDisclosureView(this, true);
+            LinearLayout.LayoutParams disclosureLp = new LinearLayout.LayoutParams(dp(12), dp(24));
+            disclosureLp.leftMargin = dp(2);
+            hourHeading.addView(disclosure, disclosureLp);
+            cell.addView(hourHeading, new LinearLayout.LayoutParams(-1, dp(25)));
+            hourDisclosures.add(disclosure);
+            WeatherGlyphView glyph = new WeatherGlyphView(this,
+                    SceneSpec.glyphCondition(hour), safeBoolean(hour, "isDaytime", true));
+            LinearLayout.LayoutParams glyphLp = new LinearLayout.LayoutParams(dp(26), dp(26));
+            glyphLp.topMargin = dp(4);
+            glyphLp.bottomMargin = dp(4);
+            cell.addView(glyph, glyphLp);
+            TextView temperature = text(temperatureLabels[i], 17, true, WHITE);
+            temperature.setGravity(Gravity.CENTER);
+            cell.addView(temperature);
+            int chance = probability(hour);
+            TextView caption = demoToday ? text(description(hour), 11, true, WHITE)
+                    : text(chance < 0 ? "—" : chance + "%", 12, false, ACCENT_BLUE);
+            caption.setGravity(Gravity.CENTER);
+            caption.setPadding(0, dp(3), 0, 0);
+            if (demoToday) {
+                int captionHeight = caption.getLineHeight() * 2 + caption.getCompoundPaddingTop()
+                        + caption.getCompoundPaddingBottom();
+                fitCaptionWords(caption, hourWidth - 2 * hourSidePadding);
+                caption.setMinHeight(captionHeight);
+                caption.setMaxLines(2);
+                caption.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            }
+            cell.addView(caption, new LinearLayout.LayoutParams(-1, -2));
+            hourDetailCells.add(cell);
+            int hourIndex = i;
+            cell.setFocusable(true);
+            cell.setOnClickListener(v -> selectHour.accept(hourIndex));
+            makeChildrenUnimportant(cell);
+            cell.setContentDescription(descriptions[i]
+                    + ". " + UiTranslations.text(this, "Show details ↓"));
+            SceneSpec scene = sceneForHour(hour);
+            cell.setBackground(forecastHourBackground(scene));
+            overlay.registerForecastTile(cell, dp(11), scene, false);
+            LinearLayout.LayoutParams cellLp = new LinearLayout.LayoutParams(hourWidth, -2);
+            if (i < count - 1) cellLp.setMarginEnd(dp(6));
+            hourlyRow.addView(cell, cellLp);
+        }
+        hourlyScroller.addView(hourlyRow, new HorizontalScrollView.LayoutParams(-2, -2));
+        LinearLayout.LayoutParams hourlyLp = new LinearLayout.LayoutParams(-1, -2);
+        hourlyLp.topMargin = dp(13);
+        detail.addView(hourlyScroller, hourlyLp);
+        detail.addView(selectedDetails, new LinearLayout.LayoutParams(-1, -2));
+        if (selectedHour < 0) {
+            sheet.setScene(dayScene);
+            overlay.registerForecastTile(chartCard, chartRadius, dayScene);
+        }
+        forecastPreview.registerHourlyChart(chart);
 
         if (!yesterday && !covered && state != null && isHourlyStateCurrent(state)) {
             boolean failed = state.aggregate.optBoolean(HOURLY_LOAD_ERROR, false);
@@ -2405,343 +2484,6 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
         }
         addHistoryStatus(detail, history, coordinator, false);
         return detail;
-    }
-
-    private void addCombinedTodayRangeToggle(LinearLayout headerRow, DayDetailCoordinator coordinator) {
-        LinearLayout selector = new LinearLayout(this);
-        selector.setOrientation(LinearLayout.HORIZONTAL);
-        selector.setGravity(Gravity.CENTER_VERTICAL);
-        selector.setPadding(dp(3), dp(3), dp(3), dp(3));
-        selector.setBackground(roundedBg(Color.argb(26, 255, 255, 255), dp(17)));
-
-        int activeRange = normalizedCombinedTodayRange();
-        TextView sixButton = combinedTodayRangeButton("6h");
-        TextView dayButton = combinedTodayRangeButton("24h");
-        updateCombinedTodayRangeButton(sixButton, activeRange == MINUTE_RANGE_SIX_HOURS,
-                "Next 6 hours");
-        updateCombinedTodayRangeButton(dayButton, activeRange == COMBINED_RANGE_FULL_DAY,
-                "Full day hourly");
-
-        View.OnClickListener selectRange = v -> {
-            int nextRange = v == dayButton ? COMBINED_RANGE_FULL_DAY : MINUTE_RANGE_SIX_HOURS;
-            if (normalizedCombinedTodayRange() == nextRange) return;
-            combinedTodayRange = nextRange;
-            coordinator.refreshExpandedDay();
-        };
-        sixButton.setOnClickListener(selectRange);
-        dayButton.setOnClickListener(selectRange);
-
-        selector.addView(sixButton, new LinearLayout.LayoutParams(-2, dp(32)));
-        LinearLayout.LayoutParams dayLp = new LinearLayout.LayoutParams(-2, dp(32));
-        dayLp.leftMargin = dp(3);
-        selector.addView(dayButton, dayLp);
-
-        LinearLayout.LayoutParams selectorLp = new LinearLayout.LayoutParams(-2, -2);
-        selectorLp.setMarginStart(dp(8));
-        headerRow.addView(selector, selectorLp);
-    }
-
-    private int combinedChartHeightPx() {
-        float density = getResources().getDisplayMetrics().density;
-        float scaledDensity = getResources().getDisplayMetrics().scaledDensity;
-        float fontScale = Math.max(1f, scaledDensity / Math.max(0.1f, density));
-        return Math.round(202f * density + 30f * density * (fontScale - 1f));
-    }
-
-    private int measureHourlyStripHeight(
-            JSONObject sampleHour,
-            String timeLabel,
-            String temperatureLabel,
-            int chance) {
-        LinearLayout sampleRow = new LinearLayout(this);
-        sampleRow.setOrientation(LinearLayout.HORIZONTAL);
-        sampleRow.setPadding(dp(2), dp(6), dp(2), dp(8));
-
-        LinearLayout cell = new LinearLayout(this);
-        cell.setOrientation(LinearLayout.VERTICAL);
-        cell.setGravity(Gravity.CENTER_HORIZONTAL);
-        cell.setPadding(dp(7), dp(8), dp(7), dp(9));
-
-        TextView time = text(timeLabel, 13, true, HOURLY_LABEL_COLOR);
-        time.setGravity(Gravity.CENTER);
-        LinearLayout hourHeading = new LinearLayout(this);
-        hourHeading.setGravity(Gravity.CENTER_VERTICAL);
-        hourHeading.addView(time, new LinearLayout.LayoutParams(0, dp(25), 1f));
-        ForecastDisclosureView disclosure = new ForecastDisclosureView(this, true);
-        LinearLayout.LayoutParams disclosureLp = new LinearLayout.LayoutParams(dp(12), dp(24));
-        disclosureLp.leftMargin = dp(2);
-        hourHeading.addView(disclosure, disclosureLp);
-        cell.addView(hourHeading, new LinearLayout.LayoutParams(-1, dp(25)));
-
-        WeatherGlyphView glyph = new WeatherGlyphView(this,
-                SceneSpec.glyphCondition(sampleHour), safeBoolean(sampleHour, "isDaytime", true));
-        LinearLayout.LayoutParams glyphLp = new LinearLayout.LayoutParams(dp(26), dp(26));
-        glyphLp.topMargin = dp(4);
-        glyphLp.bottomMargin = dp(4);
-        cell.addView(glyph, glyphLp);
-
-        TextView temperature = text(temperatureLabel, 17, true, WHITE);
-        temperature.setGravity(Gravity.CENTER);
-        cell.addView(temperature);
-
-        TextView rain = text(chance < 0 ? "—" : chance + "%", 12, false, ACCENT_BLUE);
-        rain.setGravity(Gravity.CENTER);
-        rain.setPadding(0, dp(3), 0, 0);
-        cell.addView(rain);
-
-        sampleRow.addView(cell, new LinearLayout.LayoutParams(dp(84), -2));
-        sampleRow.measure(
-                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
-                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
-        return sampleRow.getMeasuredHeight();
-    }
-
-    private LinearLayout combinedScrubMetricCell(String label, TextView value) {
-        LinearLayout cell = new LinearLayout(this);
-        cell.setOrientation(LinearLayout.VERTICAL);
-        cell.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        cell.setPadding(dp(4), dp(2), dp(4), dp(2));
-        TextView caption = text(label, 10, false, FAINT_WHITE);
-        caption.setLetterSpacing(0.06f);
-        cell.addView(caption, new LinearLayout.LayoutParams(-1, -2));
-        value.setSingleLine(true);
-        value.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        LinearLayout.LayoutParams valueLp = new LinearLayout.LayoutParams(-1, -2);
-        valueLp.topMargin = dp(1);
-        cell.addView(value, valueLp);
-        return cell;
-    }
-
-    private void addCombinedMinuteContent(
-            LinearLayout detail,
-            String dayName,
-            boolean loading,
-            ArrayList<MinuteSegment> visible,
-            List<JSONObject> matches,
-            JSONArray hours,
-            ZoneId zone,
-            Instant windowStart,
-            Instant windowEnd,
-            int targetStripHeight,
-            java.util.function.LongConsumer onMinuteScrub) {
-        boolean useInches = isPrecipitationInches();
-        String legend = getString(R.string.forecast_temperature) + " " + temperatureUnitSymbol()
-                + "   ·   " + UiTranslations.text(this, "Precipitation") + " " + (useInches ? "in/h" : "mm/h");
-        TextView legendView = text(legend, 12, false, HOURLY_LABEL_COLOR);
-        legendView.setMaxLines(1);
-        legendView.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        legendView.setPadding(0, dp(8), 0, 0);
-        detail.addView(legendView);
-
-        if (loading || visible == null || visible.isEmpty()) {
-            FrameLayout loadingBox = new FrameLayout(this);
-            LinearLayout loadingRow = new LinearLayout(this);
-            loadingRow.setOrientation(LinearLayout.HORIZONTAL);
-            loadingRow.setGravity(Gravity.CENTER);
-
-            ProgressBar spinner = new ProgressBar(this);
-            spinner.setIndeterminate(true);
-            spinner.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            loadingRow.addView(spinner, new LinearLayout.LayoutParams(dp(20), dp(20)));
-
-            TextView label = text("Loading precipitation…", 12, false, HOURLY_LABEL_COLOR);
-            LinearLayout.LayoutParams labelLp = new LinearLayout.LayoutParams(-2, -2);
-            labelLp.leftMargin = dp(9);
-            loadingRow.addView(label, labelLp);
-            loadingRow.setContentDescription(dayName + ", " + label.getText());
-            loadingBox.addView(loadingRow, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
-            detail.addView(loadingBox, new LinearLayout.LayoutParams(-1, combinedChartHeightPx()));
-
-            if (targetStripHeight > 0) {
-                View spacer = new View(this);
-                spacer.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-                LinearLayout.LayoutParams spacerLp = new LinearLayout.LayoutParams(-1, targetStripHeight);
-                spacerLp.topMargin = dp(10);
-                detail.addView(spacer, spacerLp);
-            }
-            return;
-        }
-
-        MinutePrecipitationGraphView graph = new MinutePrecipitationGraphView(
-                this, visible, zone, windowStart, windowEnd);
-        graph.setCompactCombinedLayout(true);
-        graph.setUseInches(useInches);
-        TemperatureOverlaySeries tempSeries = extractCombinedTemperatureSeries(
-                matches, hours, zone, windowStart, windowEnd);
-        if (tempSeries != null && tempSeries.epochs.length > 0) {
-            graph.setTemperatureSeries(
-                    tempSeries.epochs, tempSeries.temperatures, tempSeries.labels,
-                    temperatureUnitSymbol());
-        }
-        detail.addView(graph, new LinearLayout.LayoutParams(-1, -2));
-
-        LinearLayout metricCard = new LinearLayout(this);
-        metricCard.setOrientation(LinearLayout.VERTICAL);
-        metricCard.setGravity(Gravity.CENTER_VERTICAL);
-        metricCard.setPadding(dp(12), dp(8), dp(12), dp(8));
-        metricCard.setBackground(hourlyDetailSurface(Color.argb(12, 255, 255, 255), dp(14), false));
-        metricCard.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-
-        TextView selectedTime = text("—", 14, false, WHITE);
-        TextView selectedTemp = text("—", 14, false, WHITE);
-        TextView selectedRate = text("—", 14, false, WHITE);
-        TextView selectedChance = text("—", 14, false, WHITE);
-        TextView selectedType = text("—", 14, false, WHITE);
-
-        LinearLayout topRow = new LinearLayout(this);
-        topRow.setOrientation(LinearLayout.HORIZONTAL);
-        topRow.setGravity(Gravity.CENTER_VERTICAL);
-        topRow.addView(combinedScrubMetricCell("TIME", selectedTime), new LinearLayout.LayoutParams(0, -2, 1f));
-        topRow.addView(combinedScrubMetricCell("TEMP", selectedTemp), new LinearLayout.LayoutParams(0, -2, 1f));
-        topRow.addView(combinedScrubMetricCell("RATE", selectedRate), new LinearLayout.LayoutParams(0, -2, 1.25f));
-        metricCard.addView(topRow, new LinearLayout.LayoutParams(-1, -2));
-
-        boolean hasChance = visible.stream().anyMatch(segment -> segment.probability != null);
-        LinearLayout bottomRow = new LinearLayout(this);
-        bottomRow.setOrientation(LinearLayout.HORIZONTAL);
-        bottomRow.setGravity(Gravity.CENTER_VERTICAL);
-        bottomRow.addView(combinedScrubMetricCell("TYPE", selectedType),
-                new LinearLayout.LayoutParams(0, -2, hasChance ? 2f : 1f));
-        if (hasChance) {
-            bottomRow.addView(combinedScrubMetricCell("CHANCE", selectedChance),
-                    new LinearLayout.LayoutParams(0, -2, 1.25f));
-        }
-        LinearLayout.LayoutParams bottomRowLp = new LinearLayout.LayoutParams(-1, -2);
-        bottomRowLp.topMargin = dp(6);
-        metricCard.addView(bottomRow, bottomRowLp);
-
-        graph.setPreferredSelection(minuteSelectedTimeMillis);
-        graph.setSelectionListener((segment, selectedMillis) -> {
-            minuteSelectedTimeMillis = selectedMillis;
-            Instant selectedInstant = Instant.ofEpochMilli(selectedMillis);
-            selectedTime.setText(formatTime(selectedInstant, zone));
-            Double tempAt = graph.temperatureAt(selectedMillis);
-            String tempDisplay = tempAt == null
-                    ? "—" : Math.round(tempAt) + temperatureUnitSymbol();
-            selectedTemp.setText(tempDisplay);
-            selectedRate.setText(minuteRateDisplay(this, segment, useInches));
-            String chanceDisplay = segment.probability == null ? "—" : segment.probability + "%";
-            selectedChance.setText(chanceDisplay);
-            selectedType.setText(UiTranslations.text(this, minuteTypeIntensityLabel(segment)));
-            String selectionDetail = localizedMinuteSelectionDetail(this, segment, selectedInstant, zone);
-            if (tempAt != null) {
-                selectionDetail = tempDisplay + ", " + selectionDetail;
-            }
-            metricCard.setContentDescription(UiTranslations.text(this, "Selected precipitation. ") + selectionDetail);
-            if (onMinuteScrub != null) onMinuteScrub.accept(selectedMillis);
-        });
-
-        LinearLayout.LayoutParams metricLp = new LinearLayout.LayoutParams(
-                -1, targetStripHeight > 0 ? targetStripHeight : -2);
-        metricLp.topMargin = dp(10);
-        detail.addView(metricCard, metricLp);
-    }
-
-    private static JSONObject findMatchingHour(
-            List<JSONObject> matches,
-            JSONArray hours,
-            ZoneId zone,
-            long epochMillis) {
-        if (matches != null) {
-            for (JSONObject hour : matches) {
-                if (hourContainsInstant(hour, zone, epochMillis)) return hour;
-            }
-        }
-        if (hours != null) {
-            for (int i = 0; i < hours.length(); i++) {
-                JSONObject hour = hours.optJSONObject(i);
-                if (hourContainsInstant(hour, zone, epochMillis)) return hour;
-            }
-        }
-        if (matches == null || matches.isEmpty()) return null;
-        JSONObject nearest = null;
-        long bestDistance = Long.MAX_VALUE;
-        for (JSONObject hour : matches) {
-            Instant start = hourlyPointInstant(hour, zone);
-            if (start == null) continue;
-            long distance = Math.abs(start.toEpochMilli() - epochMillis);
-            if (distance < bestDistance) {
-                bestDistance = distance;
-                nearest = hour;
-            }
-        }
-        return nearest;
-    }
-
-    private static boolean hourContainsInstant(JSONObject hour, ZoneId zone, long epochMillis) {
-        Instant start = hourlyPointInstant(hour, zone);
-        if (start == null) return false;
-        long startMs = start.toEpochMilli();
-        long endMs = startMs + 3_600_000L;
-        JSONObject interval = firstJSONObject(hour, "interval", "timeInterval", "time_interval");
-        if (interval != null) {
-            Instant parsedEnd = parseInstant(firstNonEmpty(
-                    interval.optString("endTime", ""),
-                    firstNonEmpty(interval.optString("end_time", ""), interval.optString("end", ""))));
-            if (parsedEnd != null && parsedEnd.toEpochMilli() > startMs) {
-                endMs = parsedEnd.toEpochMilli();
-            }
-        }
-        return epochMillis >= startMs && epochMillis < endMs;
-    }
-
-    private TemperatureOverlaySeries extractCombinedTemperatureSeries(
-            List<JSONObject> matches,
-            JSONArray hours,
-            ZoneId zone,
-            Instant windowStart,
-            Instant windowEnd) {
-        long minEpoch = windowStart.minus(Duration.ofHours(1)).toEpochMilli();
-        long maxEpoch = windowEnd.plus(Duration.ofHours(1)).toEpochMilli();
-        TreeMap<Long, Double> byEpoch = new TreeMap<>();
-        if (hours != null) {
-            for (int i = 0; i < hours.length(); i++) {
-                collectHourlyTemperaturePoint(hours.optJSONObject(i), zone, minEpoch, maxEpoch, byEpoch);
-            }
-        }
-        if (matches != null) {
-            for (JSONObject hour : matches) {
-                collectHourlyTemperaturePoint(hour, zone, minEpoch, maxEpoch, byEpoch);
-            }
-        }
-        if (byEpoch.isEmpty()) return null;
-        int size = byEpoch.size();
-        long[] epochs = new long[size];
-        double[] temperatures = new double[size];
-        String[] labels = new String[size];
-        int idx = 0;
-        for (Map.Entry<Long, Double> entry : byEpoch.entrySet()) {
-            epochs[idx] = entry.getKey();
-            double value = entry.getValue();
-            temperatures[idx] = value;
-            labels[idx] = Math.round(value) + "°";
-            idx++;
-        }
-        return new TemperatureOverlaySeries(epochs, temperatures, labels);
-    }
-
-    private void collectHourlyTemperaturePoint(
-            JSONObject hour,
-            ZoneId zone,
-            long minEpoch,
-            long maxEpoch,
-            TreeMap<Long, Double> destination) {
-        if (hour == null) return;
-        Double temperature = rawTemperatureDisplay(hour.optJSONObject("temperature"));
-        if (temperature == null) return;
-        Instant start = hourlyPointInstant(hour, zone);
-        if (start == null) return;
-        long epoch = start.toEpochMilli();
-        if (epoch < minEpoch || epoch > maxEpoch) return;
-        destination.put(epoch, temperature);
-    }
-
-    private Double rawTemperatureDisplay(JSONObject value) {
-        if (value == null) return null;
-        Double celsius = numberValue(value, "degrees");
-        if (celsius == null) celsius = numberValue(value, "value");
-        if (celsius == null || !Double.isFinite(celsius)) return null;
-        return isFahrenheitUnit() ? (celsius * 9d / 5d) + 32d : celsius;
     }
 
     private static Instant hourlyPointInstant(JSONObject hour, ZoneId zone) {
@@ -2790,13 +2532,6 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
         }
     }
 
-    private GradientDrawable hourlyDetailSurface(int color, int radiusPx, boolean selected) {
-        GradientDrawable surface = roundedBg(color, radiusPx);
-        surface.setStroke(dp(1), selected ? Color.argb(105, 176, 226, 255)
-                : Color.argb(24, 255, 255, 255));
-        return surface;
-    }
-
     static final class OptionalTileBinding {
         final String label;
         final boolean airQuality;
@@ -2816,31 +2551,146 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
         }
     }
 
-    private StateListDrawable dayHourlyCellBackground() {
+    private static void fitCaptionWords(TextView caption, int width) {
+        float longestWord = 0f;
+        for (String word : caption.getText().toString().split("\\s+")) {
+            longestWord = Math.max(longestWord, caption.getPaint().measureText(word));
+        }
+        // Keep a small allowance for text rasterization at fractional pixel sizes.
+        int available = width - caption.getCompoundPaddingLeft() - caption.getCompoundPaddingRight() - 1;
+        if (available > 0 && longestWord > available) {
+            caption.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,
+                    caption.getTextSize() * available / longestWord);
+        }
+    }
+
+    private static SceneSpec sceneForHour(JSONObject hour) {
+        return SceneSpec.fromWeather(hour, safeBoolean(hour, "isDaytime", true));
+    }
+
+    record ForecastTileColors(int top, int bottom, int edge) {
+        private static final ForecastTileColors DAY =
+                new ForecastTileColors(0xA94176A3, 0xB22A547C, 0x729DC2DE);
+        private static final ForecastTileColors NIGHT =
+                new ForecastTileColors(0x70243B5B, 0x8314243F, 0x547594B2);
+        private static final ForecastTileColors[] DAY_RAIN = {
+                new ForecastTileColors(0xAA6093B9, 0xBF406A93, 0x68B7D5ED),
+                new ForecastTileColors(0xBF49769F, 0xCE31557C, 0x659DBEDB),
+                new ForecastTileColors(0xD4375574, 0xEA243D59, 0x64819EBA)
+        };
+        private static final ForecastTileColors[] NIGHT_RAIN = {
+                new ForecastTileColors(0xA41B2D47, 0xBC0F1C31, 0x506886A8),
+                new ForecastTileColors(0xC0142338, 0xD40A1424, 0x545D7B9B),
+                new ForecastTileColors(0xDE0E1828, 0xEE060B16, 0x5C55708E)
+        };
+        private static final ForecastTileColors[] DAY_SNOW = {
+                new ForecastTileColors(0x93A7C7DF, 0xA5658BA9, 0x79D7EBF9),
+                new ForecastTileColors(0xA9B9D5E7, 0xA96A90AE, 0x86E0F0FE),
+                new ForecastTileColors(0xB9CEE4F2, 0xA97097B3, 0x93EAF7FF)
+        };
+        private static final ForecastTileColors[] NIGHT_SNOW = {
+                new ForecastTileColors(0x849AB6CD, 0x91506880, 0x6DCEDFF0),
+                new ForecastTileColors(0x9EB0CBDF, 0x98516D86, 0x7AD6E8F8),
+                new ForecastTileColors(0xAFC4D9E8, 0x9B526F88, 0x8CE5F3FF)
+        };
+        private static final ForecastTileColors DAY_THUNDER =
+                new ForecastTileColors(0xCD615B82, 0xE038395E, 0x7BC5BAE8);
+        private static final ForecastTileColors NIGHT_THUNDER =
+                new ForecastTileColors(0xCD2B2945, 0xE0111226, 0x6E8D83B8);
+
+        static ForecastTileColors from(SceneSpec scene) {
+            float intensity = TileWeatherPhysics.intensityForSpec(scene);
+            int tier = intensity >= 1.15f ? 2 : intensity < 0.8f ? 0 : 1;
+            return switch (scene.effect) {
+                case "rain" -> (scene.daytime ? DAY_RAIN : NIGHT_RAIN)[tier];
+                case "snow" -> (scene.daytime ? DAY_SNOW : NIGHT_SNOW)[tier];
+                case "thunder" -> scene.daytime ? DAY_THUNDER : NIGHT_THUNDER;
+                default -> scene.daytime ? DAY : NIGHT;
+            };
+        }
+    }
+
+    private StateListDrawable forecastHourBackground(SceneSpec scene) {
+        ForecastTileColors colors = ForecastTileColors.from(scene);
         StateListDrawable states = new StateListDrawable();
-        states.addState(new int[]{android.R.attr.state_pressed},
-                hourlyDetailSurface(Color.argb(60, 255, 255, 255), dp(14), true));
-        states.addState(new int[]{android.R.attr.state_selected},
-                hourlyDetailSurface(Color.argb(40, 255, 255, 255), dp(14), true));
-        states.addState(new int[]{android.R.attr.state_focused},
-                hourlyDetailSurface(Color.argb(40, 255, 255, 255), dp(14), true));
-        states.addState(new int[]{},
-                hourlyDetailSurface(Color.argb(12, 255, 255, 255), dp(14), false));
+        states.addState(new int[]{android.R.attr.state_pressed}, forecastHourSurface(colors, 24));
+        states.addState(new int[]{android.R.attr.state_selected}, forecastHourSurface(colors, 16));
+        states.addState(new int[]{android.R.attr.state_focused}, forecastHourSurface(colors, 16));
+        states.addState(new int[]{}, forecastHourSurface(colors, 0));
         return states;
     }
 
-    private View buildSelectedDayHourDetail(JSONObject hour, ZoneId zone) {
+    private Drawable forecastHourSurface(ForecastTileColors colors, int emphasis) {
+        GradientDrawable fill = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{forecastHourTint(colors.top(), emphasis), forecastHourTint(colors.bottom(), emphasis)});
+        fill.setCornerRadius(dp(11));
+        if (emphasis > 0) fill.setStroke(dp(1), colors.edge());
+        return fill;
+    }
+
+    private static int forecastHourTint(int color, int emphasis) {
+        int alpha = Color.alpha(color) / 4 + emphasis;
+        return (color & 0x00FFFFFF) | (alpha << 24);
+    }
+
+    private int overviewBackdropOpacityBoost() {
+        SceneSpec backdrop = forecastPreview.activeScene();
+        if (!backdrop.daytime) return 0;
+        return switch (backdrop.effect) {
+            case "none" -> 28;
+            case "partly" -> 14;
+            default -> 0;
+        };
+    }
+
+    private void addForecastDetailDivider(LinearLayout detail, int bottomMarginDp) {
+        View divider = new View(this);
+        divider.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        divider.setBackgroundColor(Color.argb(38, 218, 237, 255));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, Math.max(1, dp(1)));
+        params.bottomMargin = dp(bottomMarginDp);
+        detail.addView(divider, params);
+    }
+
+    private void updateSelectedHourDetails(ForecastExpansionHost host, JSONObject hour, ZoneId zone,
+            TileWeatherOverlayView overlay) {
+        boolean animate = !renderingExpandedDay && animationsAllowed() && isDailyForecastVisible();
+        if (hour == null) {
+            if (host.isExpanded()) host.setExpanded(false, animate, () -> clearSelectedHourDetails(host, overlay));
+            return;
+        }
+
+        clearSelectedHourDetails(host, overlay);
+        host.addView(buildSelectedDayHourDetail(hour, zone, overlay), new LinearLayout.LayoutParams(-1, -2));
+        if (!host.isExpanded()) host.setExpanded(true, animate, null);
+    }
+
+    private void clearSelectedHourDetails(ForecastExpansionHost host,
+            TileWeatherOverlayView overlay) {
+        overlay.unregisterSubtree(host);
+        removePageGlassDrawables(host.getChildAt(0));
+        host.removeAllViews();
+    }
+
+    private View buildSelectedDayHourDetail(JSONObject hour, ZoneId zone,
+            TileWeatherOverlayView overlay) {
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(dp(13), dp(12), dp(13), dp(10));
-        panel.setBackground(newEnvironmentalGlassDrawable(dp(18), true));
+        panel.setPadding(0, 0, 0, dp(10));
+        addForecastDetailDivider(panel, 12);
+        overlay.registerSelectedHourTile(panel, dp(4), sceneForHour(hour));
         Integer temperature = degreesOrNull(hour.optJSONObject("temperature"));
-        String heading = hourPreviewLabel(hour, zone) + "   ·   "
+        String heading = hourPreviewLabel(hour, zone) + "  ·  "
                 + (temperature == null ? "—" : temperature + temperatureUnitSymbol());
-        panel.addView(text(heading, 17, true, WHITE));
+        TextView summary = text(heading, 17, true, WHITE);
+        summary.setGravity(Gravity.CENTER);
+        summary.setPadding(dp(12), dp(4), dp(12), 0);
+        panel.addView(summary, new LinearLayout.LayoutParams(-1, -2));
+
         TextView condition = text(description(hour), 14, false, HOURLY_LABEL_COLOR);
-        condition.setPadding(0, dp(3), 0, dp(9));
-        panel.addView(condition);
+        condition.setGravity(Gravity.CENTER);
+        condition.setPadding(dp(12), dp(3), dp(12), dp(13));
+        panel.addView(condition, new LinearLayout.LayoutParams(-1, -2));
         int uv = safeInt(hour, "uvIndex", -1);
         JSONObject precipitation = hour.optJSONObject("precipitation");
         int chance = probability(hour);
@@ -2856,16 +2706,23 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
         for (int i = 0; i < labels.length; i += 2) {
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setBaselineAligned(false);
+            row.setPaddingRelative(dp(8), 0, dp(8), 0);
             for (int column = 0; column < 2 && i + column < labels.length; column++) {
                 int index = i + column;
                 LinearLayout metric = new LinearLayout(this);
                 metric.setOrientation(LinearLayout.VERTICAL);
-                metric.setPadding(0, dp(5), column == 0 ? dp(8) : 0, dp(6));
-                metric.addView(text(labels[index], 12, false, HOURLY_LABEL_COLOR));
-                TextView value = text(values[index], HOURLY_DETAIL_UNAVAILABLE.equals(values[index]) ? 13 : 16,
-                        !HOURLY_DETAIL_UNAVAILABLE.equals(values[index]), WHITE);
+                metric.setPaddingRelative(dp(8), dp(5), dp(8), dp(6));
+
+                TextView label = text(labels[index], 12, false, HOURLY_LABEL_COLOR);
+                label.setGravity(Gravity.CENTER_HORIZONTAL);
+                metric.addView(label, new LinearLayout.LayoutParams(-1, -2));
+
+                boolean unavailable = HOURLY_DETAIL_UNAVAILABLE.equals(values[index]);
+                TextView value = text(values[index], unavailable ? 13 : 16, !unavailable, WHITE);
+                value.setGravity(Gravity.CENTER_HORIZONTAL);
                 value.setPadding(0, dp(2), 0, 0);
-                metric.addView(value);
+                metric.addView(value, new LinearLayout.LayoutParams(-1, -2));
                 row.addView(metric, new LinearLayout.LayoutParams(0, -2, 1f));
             }
             panel.addView(row, new LinearLayout.LayoutParams(-1, -2));
@@ -3042,29 +2899,19 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
             heroTemperatureView.setContentDescription(previewTemp == null
                     ? UiTranslations.text(this, "Temperature unavailable")
                     : previewTemp + " degrees " + temperatureUnitWord());
-            String previewCondition = description(weather);
+            String previewCondition = UiTranslations.text(this, description(weather));
             String previewLabel = forecastPreview.previewLabel();
             String sub = previewLabel.isEmpty()
                     ? previewCondition
                     : previewCondition + "  ·  " + previewLabel;
             heroSubtitleView.setText(sub);
             heroSubtitleView.setContentDescription(sub);
-            if (heroGlyphSlot != null) {
-                heroGlyphSlot.removeAllViews();
-                heroGlyphSlot.addView(new WeatherGlyphView(this,
-                        SceneSpec.glyphCondition(weather),
-                        safeBoolean(weather, "isDaytime", true)),
-                        new FrameLayout.LayoutParams(-1, -1));
-            }
-            if (heroPreviewBar != null) heroPreviewBar.setVisibility(View.VISIBLE);
-            if (heroContainer != null) heroContainer.setPadding(dp(4), dp(18), dp(4), dp(24));
+            if (heroContainer != null) heroContainer.setPadding(dp(4), dp(18), dp(4), dp(62));
         } else {
             heroTemperatureView.setText(heroCurrentTempText);
             heroTemperatureView.setContentDescription(heroCurrentTempDescription);
             heroSubtitleView.setText(heroCurrentSubtitleText);
             heroSubtitleView.setContentDescription(heroCurrentSubtitleDescription);
-            if (heroGlyphSlot != null) heroGlyphSlot.removeAllViews();
-            if (heroPreviewBar != null) heroPreviewBar.setVisibility(View.GONE);
             if (heroContainer != null) heroContainer.setPadding(dp(4), dp(18), dp(4), dp(62));
         }
     }
@@ -3091,10 +2938,11 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
         if (hours == null) return null;
         LocalDate date = hourLocalDate(selectedWeather, zone);
         String clock = rawHourLabel(selectedWeather, zone);
+        Instant start = hourlyPointInstant(selectedWeather, zone);
         for (int i = 0; i < hours.length(); i++) {
             JSONObject hour = hours.optJSONObject(i);
-            if (hour == null || !optionalTimeMatches(hour.optString("dateTime", ""),
-                    date, clock, zone)) continue;
+            if (hour == null || !ForecastClock.matchesHour(hour.optString("dateTime", ""),
+                    date, clock, zone, start)) continue;
             JSONObject index = universalAqiIndex(hour.optJSONArray("indexes"));
             if (index == null) return null;
             String score = aqiDisplayValue(index);
@@ -3114,41 +2962,7 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
             if (day == null || !selectedDateEquals(day.optJSONObject("date"), selectedDate)) {
                 continue;
             }
-            JSONArray types = day.optJSONArray("pollenTypeInfo");
-            int maxValue = Integer.MIN_VALUE;
-            String category = "";
-            ArrayList<String> dominant = new ArrayList<>();
-            if (types != null) {
-                for (int j = 0; j < types.length(); j++) {
-                    JSONObject type = types.optJSONObject(j);
-                    JSONObject index = type == null ? null : type.optJSONObject("indexInfo");
-                    if (index == null || !index.has("value") || index.isNull("value")) continue;
-                    int value = index.optInt("value", Integer.MIN_VALUE);
-                    if (value == Integer.MIN_VALUE) continue;
-                    String typeName = firstNonEmpty(
-                            stringValue(type, "displayName"), stringValue(type, "code"));
-                    if (value > maxValue) {
-                        maxValue = value;
-                        category = stringValue(index, "category");
-                        dominant.clear();
-                        if (!typeName.isEmpty()) dominant.add(typeName);
-                    } else if (value == maxValue && !typeName.isEmpty()) {
-                        dominant.add(typeName);
-                        if (category.isEmpty()) category = stringValue(index, "category");
-                    }
-                }
-            }
-            if (maxValue == Integer.MIN_VALUE) return null;
-            String level = category.isEmpty() ? Integer.toString(maxValue)
-                    : category + " " + maxValue;
-            StringBuilder dominantText = new StringBuilder();
-            if (maxValue > 0) {
-                for (int j = 0; j < dominant.size() && j < 3; j++) {
-                    if (dominantText.length() > 0) dominantText.append(" · ");
-                    dominantText.append(dominant.get(j));
-                }
-            }
-            return dominantText.length() == 0 ? level : level + "\n" + dominantText;
+            return GooglePollenParser.summarizeDayValue(day);
         }
         return null;
     }
@@ -3199,27 +3013,9 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
         String clock = rawHourLabel(selectedWeather, zone);
         for (int i = 0; i < times.length(); i++) {
             String time = times.optString(i, "");
-            if (optionalTimeMatches(time, date, clock, zone)) return i;
+            if (ForecastClock.matchesHour(time, date, clock, zone, null)) return i;
         }
         return -1;
-    }
-
-    boolean optionalTimeMatches(String value, LocalDate date, String clock, ZoneId zone) {
-        if (value == null || value.trim().isEmpty() || date == null
-                || clock == null || clock.length() < 5 || "—".equals(clock)) return false;
-        String raw = value.trim();
-        if (raw.length() >= 16 && raw.charAt(10) == 'T'
-                && raw.substring(0, 10).equals(date.toString())
-                && raw.substring(11, 16).equals(clock)) return true;
-        Instant instant = parseInstant(raw);
-        if (instant == null) return false;
-        try {
-            return instant.atZone(zone).toLocalDate().equals(date)
-                    && DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault())
-                            .format(instant.atZone(zone)).equals(clock);
-        } catch (Exception ignored) {
-            return false;
-        }
     }
 
     boolean selectedDateEquals(JSONObject dateObject, LocalDate selectedDate) {
@@ -3469,7 +3265,7 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
         return precipitationAmountLabel(millimeters) + " mm";
     }
 
-    private String precipitationAmountLabel(double amount) {
+    String precipitationAmountLabel(double amount) {
         if (!Double.isFinite(amount) || amount < 0) return "—";
         boolean useInches = isPrecipitationInches();
         double threshold = useInches ? .01d : .1d;
@@ -3571,6 +3367,7 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
         box.setPadding(dp(14), dp(15), dp(10), dp(12));
         box.setMinimumHeight(dp(OVERVIEW_TILE_MIN_HEIGHT_DP));
         box.setBackground(newGlassDrawable(dp(20), true));
+        registerWeatherSurfaceTile(box, dp(20));
 
         DetailGlyphView icon = new DetailGlyphView(this, glyphName);
         box.addView(icon, new LinearLayout.LayoutParams(dp(31), dp(31)));
@@ -3843,16 +3640,33 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
     }
 
     void addAttribution(boolean includeEnvironment) {
-        boolean openMeteo = lastCurrentWeather == null ? OpenMeteoConfig.isOpenMeteo(this)
-                : lastCurrentWeather.has("_openMeteo");
+        boolean openWeather = lastCurrentWeather == null ? OpenMeteoConfig.isOpenWeather(this)
+                : lastCurrentWeather.has(OpenWeatherClient.META_KEY);
+        boolean openMeteo = !openWeather && (lastCurrentWeather == null
+                ? OpenMeteoConfig.isOpenMeteo(this) : lastCurrentWeather.has("_openMeteo"));
         OptionalDataState air = includeEnvironment && airQualityEnabled()
                 ? optionalDataStateForCurrentScope(true) : null;
         OptionalDataState pollen = includeEnvironment && pollenEnabled()
                 ? optionalDataStateForCurrentScope(false) : null;
+        boolean showAirSource = air != null && air.available && !air.loading;
+        boolean showPollenSource = pollen != null && pollen.available && !pollen.loading;
+        if (openWeather) {
+            addOpenWeatherAttribution(pageContent());
+            if (showAirSource || showPollenSource) {
+                boolean openMeteoEnv = (air != null && air.details != null && air.details.has("_openMeteo"))
+                        || (pollen != null && pollen.details != null && pollen.details.has("_openMeteo"))
+                        || !OpenMeteoConfig.isGoogle(this);
+                addDataAttribution(pageContent(), openMeteoEnv, false, showAirSource, showPollenSource, null);
+            }
+            return;
+        }
+        boolean googleEnvironment = openMeteo && !OpenMeteoConfig.isOpenMeteo(this);
         addDataAttribution(pageContent(), openMeteo, true,
-                air != null && air.available && !air.loading,
-                pollen != null && pollen.available && !pollen.loading,
+                showAirSource && !googleEnvironment, showPollenSource && !googleEnvironment,
                 "Open-Meteo · " + OpenMeteoConfig.modelLabel(OpenMeteoConfig.model(this)));
+        if (googleEnvironment && (showAirSource || showPollenSource)) {
+            addDataAttribution(pageContent(), false, false, showAirSource, showPollenSource, null);
+        }
     }
 
     void makeChildrenUnimportant(ViewGroup parent) {
@@ -3925,11 +3739,11 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
 
     void applyScenePalette(String scene) {
         if ("night".equals(scene)) {
-            cardColor = Color.argb(104, 18, 47, 96);
-            glassCardTop = Color.argb(102, 18, 44, 84);
-            glassCardBottom = Color.argb(58, 8, 24, 52);
-            glassTileTop = Color.argb(90, 20, 48, 90);
-            glassTileBottom = Color.argb(48, 9, 27, 56);
+            cardColor = Color.rgb(12, 26, 54);
+            glassCardTop = GlassDrawable.NIGHT_CARD_TOP;
+            glassCardBottom = GlassDrawable.NIGHT_CARD_BOTTOM;
+            glassTileTop = GlassDrawable.NIGHT_TILE_TOP;
+            glassTileBottom = GlassDrawable.NIGHT_TILE_BOTTOM;
             glassEdge = Color.argb(26, 255, 255, 255);
         } else if ("rain".equals(scene)) {
             cardColor = Color.argb(104, 40, 65, 87);
@@ -3946,11 +3760,11 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
             glassTileBottom = Color.argb(44, 54, 83, 110);
             glassEdge = Color.argb(26, 255, 255, 255);
         } else {
-            cardColor = Color.argb(86, 38, 103, 190);
-            glassCardTop = Color.argb(86, 72, 132, 205);
-            glassCardBottom = Color.argb(48, 72, 118, 174);
-            glassTileTop = Color.argb(74, 73, 133, 198);
-            glassTileBottom = Color.argb(42, 67, 112, 167);
+            cardColor = Color.rgb(45, 91, 142);
+            glassCardTop = GlassDrawable.DAY_CARD_TOP;
+            glassCardBottom = GlassDrawable.DAY_CARD_BOTTOM;
+            glassTileTop = GlassDrawable.DAY_TILE_TOP;
+            glassTileBottom = GlassDrawable.DAY_TILE_BOTTOM;
             glassEdge = Color.argb(26, 255, 255, 255);
         }
         for (GlassDrawable drawable : glassDrawables) {
@@ -3964,6 +3778,8 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
     void applyGlassPalette(GlassDrawable drawable) {
         if (drawable == null) return;
         drawable.setTransparency(weatherPreferences.tileTransparency());
+        if (drawable.hasFixedColors()) return;
+        if (drawable.isOverviewCard()) drawable.setFillOpacityBoost(overviewBackdropOpacityBoost());
         if (drawable.isTile()) {
             drawable.setColors(glassTileTop, glassTileBottom, glassEdge);
         } else {
@@ -3980,6 +3796,7 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
                     UiTranslations.text(this, "Could not update forecast"), dataAgeLabel(lastCurrentWeather)));
             return;
         }
+        if (forecastDaySheet != null) dismissForecastDaySheet();
         clearDynamicContent();
         progress.setVisibility(View.GONE);
         status.setText(UiTranslations.text(this, "Could not load forecast"));
@@ -4013,16 +3830,17 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
     }
 
     void clearDynamicContent() {
+        if (forecastDaySheet != null && lastDailyWeather == null) dismissForecastDaySheet();
+        dailyDetails = null;
         heroContainer = null;
         heroTemperatureView = null;
         heroSubtitleView = null;
-        heroPreviewBar = null;
-        heroGlyphSlot = null;
         if (globalErrorView != null) {
             ViewGroup parent = (ViewGroup) globalErrorView.getParent();
             if (parent != null) parent.removeView(globalErrorView);
             globalErrorView = null;
         }
+        cancelActiveOverviewDrag();
         forecastPreview.clearViewBindings();
         if (overviewPageContent != null) overviewPageContent.removeAllViews();
         if (dailyPageContent != null) dailyPageContent.removeAllViews();
@@ -4031,14 +3849,16 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
                 ? ((MainActivity) this).activeForecastPageContent()
                 : (precipitationMode ? precipitationPageContent : overviewPageContent);
         glassDrawables.clear();
+        clearWeatherSurfaceTiles();
         sunTrackViews.clear();
-        precipitationBody = null;
+        clearPrecipitationModeViews();
     }
 
     View card(View child, int radiusPx) {
         LinearLayout holder = new LinearLayout(this);
         holder.setOrientation(LinearLayout.VERTICAL);
         holder.setBackground(newGlassDrawable(radiusPx, false));
+        registerWeatherSurfaceTile(holder, radiusPx);
         holder.addView(child, new LinearLayout.LayoutParams(-1, -2));
         return holder;
     }
@@ -4055,7 +3875,7 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
 
     GlassDrawable newEnvironmentalGlassDrawable(int radiusPx, boolean tile) {
         GlassDrawable drawable = newGlassDrawable(radiusPx, tile);
-        drawable.setFillOpacityBoost(14);
+        drawable.setFillOpacityBoost(DETAIL_GLASS_OPACITY_BOOST);
         return drawable;
     }
 
@@ -4088,6 +3908,16 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
     }
 
     TextView text(String value, int sp, boolean bold, int color) {
+        TextView view = new TextView(this);
+        view.setText(value == null ? "" : UiTranslations.text(this, value));
+        view.setTextSize(sp);
+        view.setTextColor(color);
+        view.setFontFeatureSettings("kern");
+        view.setTypeface(Typeface.create("sans-serif", bold ? Typeface.BOLD : Typeface.NORMAL));
+        return view;
+    }
+
+    TextView text(String value, float sp, boolean bold, int color) {
         TextView view = new TextView(this);
         view.setText(value == null ? "" : UiTranslations.text(this, value));
         view.setTextSize(sp);
@@ -4223,14 +4053,18 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
             return getString(R.string.forecast_saved_status, savedAt);
         }
         boolean openMeteo = current != null && current.has("_openMeteo");
-        if (openMeteo) return "Open-Meteo forecast loaded";
+        if (openMeteo) return UiTranslations.text(this, "Open-Meteo forecast loaded");
+        boolean openWeather = current != null && current.has(OpenWeatherClient.META_KEY);
         Instant published = parseInstant(current == null ? null : current.optString("currentTime", null));
-        if (published == null) return "Google Weather data loaded";
+        if (published == null) {
+            return UiTranslations.text(this, openWeather
+                    ? "OpenWeather 4.0 data loaded" : "Google Weather data loaded");
+        }
         long minutes;
         try {
             minutes = Duration.between(published, Instant.now()).toMinutes();
         } catch (Exception ignored) {
-            return "Google Weather data loaded";
+            return openWeather ? "OpenWeather 4.0 data loaded" : "Google Weather data loaded";
         }
         if (minutes < 0) minutes = 0;
         if (minutes == 0) return UiTranslations.text(this, "Data published just now");

@@ -7,12 +7,14 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
+import android.graphics.drawable.Drawable;
 import android.view.View;
 
 // Each instance needs its semantic glyph kind from the programmatic caller.
 @SuppressLint("ViewConstructor")
 final class DetailGlyphView extends View {
     private final String kind;
+    private final Drawable vectorGlyph;
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path glyphPath = new Path();
     private final RectF glyphBounds = new RectF();
@@ -20,12 +22,31 @@ final class DetailGlyphView extends View {
     DetailGlyphView(Context context, String kind) {
         super(context);
         this.kind = kind;
+        vectorGlyph = switch (kind) {
+            case "air" -> context.getDrawable(R.drawable.ic_air_quality);
+            case "pollen" -> context.getDrawable(R.drawable.ic_pollen);
+            default -> null;
+        };
         setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+    }
+
+    @Override
+    protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+        super.onSizeChanged(w, h, oldw, oldh);
+        if (vectorGlyph == null) return;
+        int size = Math.min(w, h);
+        int left = (w - size) / 2;
+        int top = (h - size) / 2;
+        vectorGlyph.setBounds(left, top, left + size, top + size);
     }
 
     @Override
     protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
+        if (vectorGlyph != null) {
+            vectorGlyph.draw(canvas);
+            return;
+        }
         float w = getWidth();
         float h = getHeight();
         float cx = w / 2f;
@@ -95,23 +116,6 @@ final class DetailGlyphView extends View {
                 canvas.drawOval(glyphBounds, p);
                 canvas.drawCircle(cx, cy, s * 0.11f, p);
                 break;
-            case "air":
-                glyphBounds.set(cx - s * 0.38f, cy - s * 0.17f, cx + s * 0.18f, cy + s * 0.20f);
-                canvas.drawArc(glyphBounds, 180, 180, false, p);
-                glyphBounds.set(cx - s * 0.05f, cy - s * 0.28f, cx + s * 0.38f, cy + s * 0.06f);
-                canvas.drawArc(glyphBounds, 180, 180, false, p);
-                canvas.drawLine(cx - s * 0.35f, cy + s * 0.28f, cx + s * 0.30f, cy + s * 0.28f, p);
-                break;
-            case "pollen": {
-                glyphPath.reset();
-                glyphPath.moveTo(cx - s * 0.30f, cy + s * 0.25f);
-                glyphPath.cubicTo(cx - s * 0.16f, cy - s * 0.34f, cx + s * 0.34f, cy - s * 0.34f, cx + s * 0.28f, cy + s * 0.18f);
-                glyphPath.cubicTo(cx + s * 0.02f, cy + s * 0.38f, cx - s * 0.18f, cy + s * 0.34f, cx - s * 0.30f, cy + s * 0.25f);
-                canvas.drawPath(glyphPath, p);
-                canvas.drawLine(cx - s * 0.20f, cy + s * 0.22f, cx + s * 0.18f, cy - s * 0.16f, p);
-                canvas.drawCircle(cx + s * 0.31f, cy + s * 0.28f, s * 0.055f, p);
-                break;
-            }
             default:
                 canvas.drawCircle(cx, cy, s * 0.28f, p);
         }

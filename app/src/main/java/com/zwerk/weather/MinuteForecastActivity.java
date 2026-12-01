@@ -15,12 +15,7 @@ abstract class MinuteForecastActivity extends OptionalWeatherDataActivity {
     /** Renders the prepared precipitation page for the current minute-forecast state. */
     protected abstract void rerenderPrecipitationPage();
     /** Notifies subclasses when minute-forecast state changes on the UI thread. */
-    protected void onMinuteForecastUpdated() { }
     private Runnable minuteExpirationRunnable;
-
-    void cleanupMinuteForecastCaches() {
-        // MinuteCacheStore performs throttled cleanup and one-time legacy cleanup.
-    }
 
     MinuteCacheSnapshot readFreshMinuteForecastCache(
             double lat,
@@ -28,9 +23,35 @@ abstract class MinuteForecastActivity extends OptionalWeatherDataActivity {
             String language, String source) {
         MinuteCacheStore.Snapshot cached = MinuteCacheStore.readFresh(
                 this, lat, lon, language, source, MINUTE_CACHE_MAX_AGE_MILLIS);
-        if (cached == null || cached.response == null) return null;
+        if (cached == null || !canUseFreshMinuteResponse(cached.response, source)) return null;
         JSONObject filtered = filterElapsedMinuteResponse(cached.response, Instant.now());
         return new MinuteCacheSnapshot(cached.fetchedAtMillis, filtered);
+    }
+
+    private boolean canUseFreshMinuteResponse(JSONObject response, String source) {
+        if (response == null) return false;
+        boolean openMeteo = response.has("_openMeteo");
+        boolean openWeather = response.has(OpenWeatherClient.META_KEY);
+        if (OpenMeteoConfig.OPEN_WEATHER.equals(source)) {
+            if (openWeather) return true;
+            return openMeteo && !hasAvailableOpenWeatherMinuteKey();
+        }
+        if (OpenMeteoConfig.GOOGLE.equals(source)) {
+            if (openWeather) return false;
+            return !openMeteo || !GoogleWeatherQuota.hasAnyAvailableGoogleKey(
+                    this, ApiRequestBudgetManager.Category.WEATHER);
+        }
+        return !openWeather;
+    }
+
+    private boolean hasAvailableOpenWeatherMinuteKey() {
+        for (ApiKeyPool.KeyEntry entry : ApiKeyPool.orderedCandidates(this, ApiKeyPool.Provider.OPEN_WEATHER)) {
+            if (!GoogleWeatherQuota.isServerCoolingDownAnyProvider(this, "owm", entry.value)
+                    && OpenWeatherRequestBudgetManager.hasCapacityForKey(this, entry.value)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     void persistMinuteForecastCacheQuietly(
@@ -115,7 +136,8 @@ abstract class MinuteForecastActivity extends OptionalWeatherDataActivity {
             boolean keepCurrent = current != null
                     && current.matches(generation, lat, lon, language)
                     && (current.loading
-                            || (!forceNetwork && current.isFresh(System.currentTimeMillis()))
+                            || (!forceNetwork && current.isFresh(System.currentTimeMillis())
+                                    && canUseFreshMinuteResponse(current.response, source))
                             || (!forceNetwork
                                     && current.response == null
                                     && !current.errorMessage.isEmpty()));
@@ -128,7 +150,6 @@ abstract class MinuteForecastActivity extends OptionalWeatherDataActivity {
 
         // Synchronize the offscreen page even when the current state needs no new request.
         rerenderPrecipitationPreservingScroll();
-        onMinuteForecastUpdated();
         notifyActiveForecastStatusChanged();
         if (pendingRequestState == null) return;
         final MinuteForecastState requestState = pendingRequestState;
@@ -156,17 +177,7 @@ abstract class MinuteForecastActivity extends OptionalWeatherDataActivity {
                 if (!minuteRequestScopeCurrent(requestState, source)) {
                     throw new SupersededWeatherRequestException();
                 }
-                JSONObject raw;
-                if (!OpenMeteoConfig.GOOGLE.equals(source)) {
-                    raw = OpenMeteoForecastClient.loadMinute(
-                            this, lat, lon, model,
-                            OpenMeteoConfig.readCustomerKey(this));
-                } else {
-                    String key = readApiKey();
-                    if (key.isEmpty()) throw new IllegalStateException("API key is not configured");
-                    raw = PrecipitationForecast.loadGoogle("", lat, lon, Instant.now(),
-                            Duration.ofHours(6), address -> requestMinuteLogical(address, requestState, source));
-                }
+                JSONObject raw = loadMinuteForecast(requestState, source, model);
                 if (!minuteRequestScopeCurrent(requestState, source)) {
                     throw new SupersededWeatherRequestException();
                 }
@@ -203,6 +214,43 @@ abstract class MinuteForecastActivity extends OptionalWeatherDataActivity {
         });
     }
 
+    private JSONObject loadMinuteForecast(MinuteForecastState requestState, String source, String model)
+            throws Exception {
+        if (OpenMeteoConfig.OPEN_WEATHER.equals(source)) {
+            try {
+                return OpenWeatherClient.loadMinute(this, requestState.latitude,
+                        requestState.longitude, requestState.language);
+            } catch (GoogleWeatherQuota.LimitException limit) {
+                // Fall back to Open-Meteo when all saved OpenWeather keys reach quota.
+            }
+        } else if (OpenMeteoConfig.GOOGLE.equals(source)) {
+            boolean hasKeys = ApiKeyPool.hasKeys(this, ApiKeyPool.Provider.GOOGLE);
+            if (!hasKeys || GoogleWeatherQuota.hasAnyAvailableGoogleKey(
+                    this, ApiRequestBudgetManager.Category.WEATHER)) {
+                if (!hasKeys) throw new IllegalStateException("API key is not configured");
+                try {
+                    return PrecipitationForecast.loadGoogle("", requestState.latitude,
+                            requestState.longitude, Instant.now(), Duration.ofHours(6),
+                            address -> {
+                                try {
+                                    return requestMinuteLogical(address, requestState, source);
+                                } catch (WeatherRequestException error) {
+                                    if (!error.isQuotaLimit()) throw error;
+                                    throw new GoogleWeatherQuota.LimitException(error.getMessage());
+                                }
+                            });
+                } catch (GoogleWeatherQuota.LimitException limit) {
+                    // Switch the whole Rain forecast when all Google keys hit quota.
+                }
+            }
+        }
+        if (!minuteRequestScopeCurrent(requestState, source)) {
+            throw new SupersededWeatherRequestException();
+        }
+        return OpenMeteoForecastClient.loadMinute(this, requestState.latitude, requestState.longitude,
+                model, OpenMeteoConfig.readCustomerKey(this));
+    }
+
     void finishMinuteForecastRequest(
             MinuteForecastState requestState,
             MinuteForecastState resultState, String source) {
@@ -222,12 +270,11 @@ abstract class MinuteForecastActivity extends OptionalWeatherDataActivity {
                     this, resultState.response, latitude, longitude, locationName);
         }
         if (resultState.response != null) {
-            PrecipitationWidgetProvider.publishMinute(this, resultState.response,
+            PrecipitationWidgetProvider.publishMinute(this, selectedLocationId, resultState.response,
                     resultState.fetchedAtMillis, latitude, longitude);
         }
         scheduleMinuteExpiration(resultState);
         rerenderPrecipitationPreservingScroll();
-        onMinuteForecastUpdated();
         notifyActiveForecastStatusChanged();
     }
 
@@ -250,9 +297,7 @@ abstract class MinuteForecastActivity extends OptionalWeatherDataActivity {
                 }
             }
             if (expired) {
-                cleanupMinuteForecastCaches();
                 rerenderPrecipitationPreservingScroll();
-                onMinuteForecastUpdated();
                 notifyActiveForecastStatusChanged();
             }
             minuteExpirationRunnable = null;
@@ -345,7 +390,6 @@ abstract class MinuteForecastActivity extends OptionalWeatherDataActivity {
     }
 
     MinuteForecastState minuteForecastStateForCurrentScope() {
-        boolean stale = false;
         synchronized (minuteForecastLock) {
             MinuteForecastState state = minuteForecastState;
             if (state == null || !state.matches(
@@ -357,21 +401,18 @@ abstract class MinuteForecastActivity extends OptionalWeatherDataActivity {
             }
             if (state.response != null && !state.isFresh(System.currentTimeMillis())) {
                 minuteForecastState = null;
-                stale = true;
-            } else {
-                return state;
+                return null;
             }
+            return state;
         }
-        if (stale) cleanupMinuteForecastCaches();
-        return null;
     }
 
     String minuteForecastStatusLabel() {
         MinuteForecastState state = minuteForecastStateForCurrentScope();
-        if (state == null) return "Precipitation data not loaded";
-        if (state.loading) return "Loading precipitation data…";
-        if (state.response == null) return "Precipitation data unavailable";
-        return fetchedDataAgeLabel("Precipitation data", state.fetchedAtMillis);
+        if (state == null) return UiTranslations.text(this, "Precipitation data not loaded");
+        if (state.loading) return UiTranslations.text(this, "Loading precipitation data…");
+        if (state.response == null) return UiTranslations.text(this, "Precipitation data unavailable");
+        return fetchedDataAgeLabel(this, "Precipitation data", state.fetchedAtMillis);
     }
 
     void rerenderPrecipitationPreservingScroll() {

@@ -20,6 +20,7 @@ public final class ApiRequestBudgetManager {
     private static final String KEY_PROFILE = "profile";
     private static final String KEY_DAY = "counter_day";
     private static final String KEY_MONTH = "counter_month_pacific";
+    private static final String TRACKED_KEY_IDS = "tracked_key_ids";
     private static final ZoneId GOOGLE_BILLING_ZONE = ZoneId.of("America/Los_Angeles");
     private static final Object LOCK = new Object();
 
@@ -137,6 +138,36 @@ public final class ApiRequestBudgetManager {
         }
     }
 
+    public static Usage usageForKey(Context context, Category category, String apiKey) {
+        String keyId = ApiKeyPool.keyId(apiKey);
+        if (keyId.isEmpty()) return usage(context, category);
+        synchronized (LOCK) {
+            SharedPreferences shared = prefs(context);
+            String profile = shared.getString(KEY_PROFILE, PROFILE_GOOGLE_FREE);
+            ZonedDateTime googleNow = ZonedDateTime.now(GOOGLE_BILLING_ZONE);
+            rollCountersIfNeeded(shared, profile, googleNow);
+            int keyToday = readKeyDayCount(shared, category, keyId);
+            int keyMonth = readKeyMonthCount(shared, category, keyId);
+            return new Usage(keyToday, keyMonth, limits(shared, category, profile, googleNow));
+        }
+    }
+
+    public static boolean hasCapacityForKey(Context context, Category category, String apiKey) {
+        String keyId = ApiKeyPool.keyId(apiKey);
+        if (keyId.isEmpty()) return false;
+        synchronized (LOCK) {
+            SharedPreferences shared = prefs(context);
+            String profile = shared.getString(KEY_PROFILE, PROFILE_GOOGLE_FREE);
+            ZonedDateTime googleNow = ZonedDateTime.now(GOOGLE_BILLING_ZONE);
+            rollCountersIfNeeded(shared, profile, googleNow);
+            Limits limits = limits(shared, category, profile, googleNow);
+            int keyToday = readKeyDayCount(shared, category, keyId);
+            int keyMonth = readKeyMonthCount(shared, category, keyId);
+            if (limits.daily > 0 && keyToday >= limits.daily) return false;
+            return limits.monthly <= 0 || keyMonth < limits.monthly;
+        }
+    }
+
     public static Decision tryAcquire(Context context, Category category) {
         synchronized (LOCK) {
             SharedPreferences shared = prefs(context);
@@ -146,18 +177,8 @@ public final class ApiRequestBudgetManager {
             Limits limits = limits(shared, category, profile, googleNow);
             int today = shared.getInt(dayCountKey(category), 0);
             int month = shared.getInt(monthCountKey(category), 0);
-            if (limits.daily > 0 && today >= limits.daily) {
-                if (PROFILE_GOOGLE_FREE.equals(profile)) {
-                    return new Decision(false, category.label
-                            + " app-side daily pacing limit reached. It resets at midnight Pacific time; "
-                            + "Google's monthly free cap still applies.");
-                }
-                return new Decision(false, category.label + " daily request limit reached. It resets tomorrow.");
-            }
-            if (limits.monthly > 0 && month >= limits.monthly) {
-                return new Decision(false, category.label
-                        + " monthly request limit reached. It resets with Google's billing month (Pacific time).");
-            }
+            Decision limitFailure = limitRejection(category, profile, limits, today, month);
+            if (limitFailure != null) return limitFailure;
             boolean stored = shared.edit()
                     .putInt(dayCountKey(category), today + 1)
                     .putInt(monthCountKey(category), month + 1)
@@ -169,6 +190,51 @@ public final class ApiRequestBudgetManager {
         }
     }
 
+    public static Decision tryAcquireForKey(Context context, Category category, String apiKey) {
+        String keyId = ApiKeyPool.keyId(apiKey);
+        if (keyId.isEmpty()) return tryAcquire(context, category);
+        synchronized (LOCK) {
+            SharedPreferences shared = prefs(context);
+            String profile = shared.getString(KEY_PROFILE, PROFILE_GOOGLE_FREE);
+            ZonedDateTime googleNow = ZonedDateTime.now(GOOGLE_BILLING_ZONE);
+            rollCountersIfNeeded(shared, profile, googleNow);
+            Limits limits = limits(shared, category, profile, googleNow);
+            int keyToday = readKeyDayCount(shared, category, keyId);
+            int keyMonth = readKeyMonthCount(shared, category, keyId);
+            Decision limitFailure = limitRejection(category, profile, limits, keyToday, keyMonth);
+            if (limitFailure != null) return limitFailure;
+            int today = shared.getInt(dayCountKey(category), 0);
+            int month = shared.getInt(monthCountKey(category), 0);
+            SharedPreferences.Editor editor = shared.edit()
+                    .putInt(dayCountKey(category), today + 1)
+                    .putInt(monthCountKey(category), month + 1)
+                    .putInt(keyDayCountKey(category, keyId), keyToday + 1)
+                    .putInt(keyMonthCountKey(category, keyId), keyMonth + 1);
+            trackKeyId(shared, editor, keyId);
+            if (!editor.commit()) {
+                return new Decision(false, "The request could not be safely counted, so it was not sent.");
+            }
+            return new Decision(true, "");
+        }
+    }
+
+    private static Decision limitRejection(
+            Category category, String profile, Limits limits, int today, int month) {
+        if (limits.daily > 0 && today >= limits.daily) {
+            if (PROFILE_GOOGLE_FREE.equals(profile)) {
+                return new Decision(false, category.label
+                        + " app-side daily pacing limit reached. It resets at midnight Pacific time; "
+                        + "Google's monthly free cap still applies.");
+            }
+            return new Decision(false, category.label + " daily request limit reached. It resets tomorrow.");
+        }
+        if (limits.monthly > 0 && month >= limits.monthly) {
+            return new Decision(false, category.label
+                    + " monthly request limit reached. It resets with Google's billing month (Pacific time).");
+        }
+        return null;
+    }
+
     public static void resetUsage(Context context) {
         synchronized (LOCK) {
             SharedPreferences shared = prefs(context);
@@ -177,10 +243,16 @@ public final class ApiRequestBudgetManager {
             SharedPreferences.Editor editor = shared.edit()
                     .putString(KEY_DAY, counterDay(profile, googleNow))
                     .putString(KEY_MONTH, googleBillingMonth(googleNow));
+            String[] keyIds = trackedKeyIds(shared);
             for (Category category : Category.values()) {
                 editor.putInt(dayCountKey(category), 0);
                 editor.putInt(monthCountKey(category), 0);
+                for (String keyId : keyIds) {
+                    editor.remove(keyDayCountKey(category, keyId));
+                    editor.remove(keyMonthCountKey(category, keyId));
+                }
             }
+            editor.remove(TRACKED_KEY_IDS);
             editor.apply();
         }
     }
@@ -221,16 +293,58 @@ public final class ApiRequestBudgetManager {
         String savedMonth = shared.getString(KEY_MONTH, "");
         if (today.equals(savedDay) && month.equals(savedMonth)) return;
         SharedPreferences.Editor editor = shared.edit();
+        String[] keyIds = trackedKeyIds(shared);
         if (!today.equals(savedDay)) {
             editor.putString(KEY_DAY, today);
-            for (Category category : Category.values()) editor.putInt(dayCountKey(category), 0);
+            for (Category category : Category.values()) {
+                editor.putInt(dayCountKey(category), 0);
+                for (String keyId : keyIds) editor.remove(keyDayCountKey(category, keyId));
+            }
         }
         if (!month.equals(savedMonth)) {
             editor.putString(KEY_MONTH, month);
-            for (Category category : Category.values()) editor.putInt(monthCountKey(category), 0);
+            for (Category category : Category.values()) {
+                editor.putInt(monthCountKey(category), 0);
+                for (String keyId : keyIds) editor.remove(keyMonthCountKey(category, keyId));
+            }
         }
         // The request reservation commits both counters before any network call.
         editor.apply();
+    }
+
+    private static int readKeyDayCount(SharedPreferences shared, Category category, String keyId) {
+        int value = shared.getInt(keyDayCountKey(category, keyId), -1);
+        if (value >= 0) return value;
+        return trackedKeyIds(shared).length == 0 ? shared.getInt(dayCountKey(category), 0) : 0;
+    }
+
+    private static int readKeyMonthCount(SharedPreferences shared, Category category, String keyId) {
+        int value = shared.getInt(keyMonthCountKey(category, keyId), -1);
+        if (value >= 0) return value;
+        return trackedKeyIds(shared).length == 0 ? shared.getInt(monthCountKey(category), 0) : 0;
+    }
+
+    private static String[] trackedKeyIds(SharedPreferences shared) {
+        String raw = shared.getString(TRACKED_KEY_IDS, "");
+        if (raw == null || raw.isEmpty()) return new String[0];
+        java.util.ArrayList<String> list = new java.util.ArrayList<>();
+        for (String item : raw.split(",")) {
+            if (!item.isEmpty()) list.add(item);
+        }
+        return list.toArray(new String[0]);
+    }
+
+    private static void trackKeyId(
+            SharedPreferences shared, SharedPreferences.Editor editor, String keyId) {
+        String existing = shared.getString(TRACKED_KEY_IDS, "");
+        if (existing == null || existing.isEmpty()) {
+            editor.putString(TRACKED_KEY_IDS, keyId);
+            return;
+        }
+        for (String item : existing.split(",")) {
+            if (keyId.equals(item)) return;
+        }
+        if (existing.length() < 2048) editor.putString(TRACKED_KEY_IDS, existing + "," + keyId);
     }
 
     private static String counterDay(String profile, ZonedDateTime googleNow) {
@@ -252,6 +366,8 @@ public final class ApiRequestBudgetManager {
     private static String monthlyLimitKey(Category c) { return "limit_month_" + c.key; }
     private static String dayCountKey(Category c) { return "count_day_" + c.key; }
     private static String monthCountKey(Category c) { return "count_month_" + c.key; }
+    private static String keyDayCountKey(Category c, String id) { return "count_day_" + c.key + "_k_" + id; }
+    private static String keyMonthCountKey(Category c, String id) { return "count_month_" + c.key + "_k_" + id; }
 
     public static String formatLimit(int value) {
         return value < 0 ? "Unlimited" : String.format(Locale.getDefault(), "%,d", value);

@@ -26,15 +26,11 @@ public class SettingsActivity extends Activity {
     static final String EXTRA_PRECIPITATION_PROVIDER_CHANGED =
             SettingsScreen.EXTRA_PRECIPITATION_PROVIDER_CHANGED;
     public static final String ACTION_REFRESH = SettingsScreen.ACTION_REFRESH;
-    public static final String ACTION_DEVICE_LOCATION = SettingsScreen.ACTION_DEVICE_LOCATION;
-    public static final String ACTION_ADVANCED_COORDINATES = SettingsScreen.ACTION_ADVANCED_COORDINATES;
-    public static final String ACTION_SELECTED_CITY = SettingsScreen.ACTION_SELECTED_CITY;
     public static final String ACTION_PREFERENCES_CHANGED = SettingsScreen.ACTION_PREFERENCES_CHANGED;
     public static final String ACTION_API_KEY_CHANGED = SettingsScreen.ACTION_API_KEY_CHANGED;
     public static final String ACTION_OPEN_METEO_KEY_CHANGED = SettingsScreen.ACTION_OPEN_METEO_KEY_CHANGED;
     static final String PROJECT_GITHUB_URL = SettingsScreen.PROJECT_GITHUB_URL;
     static final String PREF_SUPPORT_PROMPT_HANDLED = SettingsScreen.PREF_SUPPORT_PROMPT_HANDLED;
-    static final String PREF_PRECIPITATION_PAGE = SettingsScreen.PREF_PRECIPITATION_PAGE;
     static final String PREF_RADAR_PAGE = SettingsScreen.PREF_RADAR_PAGE;
     private SettingsScreen screen;
 
@@ -53,6 +49,10 @@ public class SettingsActivity extends Activity {
     @Override protected void onPause() {
         if (screen != null) screen.onPause();
         super.onPause();
+    }
+    @Override protected void onDestroy() {
+        ActivityChrome.dismissTrackedDialogs(this);
+        super.onDestroy();
     }
     @Override protected void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code, result, data);

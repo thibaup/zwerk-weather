@@ -3,7 +3,11 @@ package com.zwerk.weather;
 import android.location.Address;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Locale;
 
@@ -22,6 +26,19 @@ public final class CityRadarTest {
         check(LocationNaming.cityName(place, "").isEmpty(), "coordinate cannot become a GPS place name");
         check(LocationNaming.choose("Unknown", "", "", "Baker Street", "Home").equals("Home"), "unknown and road rejected");
         check(LocationNaming.choose("", "", "", "Hoofdstraat", "Home").equals("Home"), "Dutch road feature rejected");
+        check(!LocationNaming.isPlaceName("51.000°, 3.000°"), "decimal-degree coordinate label is not a place name");
+        place.setAdminArea("Flanders");
+        check(LocationNaming.devicePlaceName(List.of(place)).isEmpty(),
+                "reverse geocoder region alone falls through to the offline lookup");
+        place.setSubLocality("  Wondelgem ");
+        check(LocationNaming.devicePlaceName(List.of(place)).equals("Wondelgem"),
+                "a named district can label a device location");
+        Address city = new Address(Locale.ENGLISH);
+        city.setLocality("Gent");
+        check(LocationNaming.devicePlaceName(List.of(place, city)).equals("Gent"),
+                "the whole municipality takes precedence over a sublocality");
+        checkOfflinePlaceNames();
+
         JSONObject valid = new JSONObject().put("name", "Gent").put("latitude", 51.05).put("longitude", 3.72)
                 .put("admin1", "Flanders").put("country", "Belgium").put("country_code", "BE");
         JSONArray results = new JSONArray().put(valid)
@@ -74,6 +91,31 @@ public final class CityRadarTest {
         check(RadarPlaybackClock.frameDelayMillis(650L, 0.5f, 5, 6) >= 1950L, "0.5x final frame adds loop pause");
         System.out.println("City search and radar projection: " + checks + " checks passed.");
     }
+    private static void checkOfflinePlaceNames() throws IOException {
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        try (DataOutputStream index = new DataOutputStream(buffer)) {
+            index.writeInt(3);
+            writePlace(index, -20, 150, "Far South");
+            writePlace(index, 51, 3.80, "Nearby");
+            writePlace(index, 51.01, 3.72, "Sint-Amands");
+        }
+        byte[] data = buffer.toByteArray();
+        check(OfflinePlaceNames.nearest(new ByteArrayInputStream(data), 51, 3.72)
+                        .equals("Sint-Amands"),
+                "offline lookup chooses the closest candidate, including across latitude rows");
+        check(OfflinePlaceNames.nearest(new ByteArrayInputStream(data), 0, 0).isEmpty(),
+                "offline lookup leaves remote locations unnamed");
+    }
+
+    private static void writePlace(DataOutputStream data, double lat, double lon, String name)
+            throws IOException {
+        byte[] encoded = name.getBytes(StandardCharsets.UTF_8);
+        data.writeInt((int) Math.round(lat * 100_000));
+        data.writeInt((int) Math.round(lon * 100_000));
+        data.writeShort(encoded.length);
+        data.write(encoded);
+    }
+
     private static void check(boolean value, String label) {
         checks++; if (!value) throw new AssertionError(label);
     }

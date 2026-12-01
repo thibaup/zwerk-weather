@@ -2,6 +2,7 @@ package com.zwerk.weather;
 
 import android.location.Address;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 
 /** Short place names and disambiguating regions; never replace a user's saved name. */
@@ -13,12 +14,27 @@ final class LocationNaming {
     }
 
     static String choose(String locality, String district, String region, String feature, String fallback) {
-        for (String value : new String[]{locality, district, region}) if (usable(value)) return clean(value);
+        for (String value : new String[]{locality, district, region}) if (isPlaceName(value)) return clean(value);
         String value = clean(feature);
         // Feature names from reverse geocoders frequently describe a building or road.
-        if (usable(value) && !value.matches("(?iu).*(?:\\b(?:road|rd|street|st|avenue|ave|boulevard|blvd|lane|ln|drive|dr|highway|hwy|rue|route|strasse|straße|weg|gasse)\\b|(?:straat|strasse|straße)$).*")
+        if (isPlaceName(value) && !value.matches("(?iu).*(?:\\b(?:road|rd|street|st|avenue|ave|boulevard|blvd|lane|ln|drive|dr|highway|hwy|rue|route|strasse|straße|weg|gasse)\\b|(?:straat|strasse|straße)$).*")
                 && !value.matches(".*\\d.*")) return value;
         return clean(fallback);
+    }
+
+    static String devicePlaceName(List<Address> addresses) {
+        if (addresses == null) return "";
+        for (Address address : addresses) {
+            if (address != null && isPlaceName(address.getLocality())) {
+                return clean(address.getLocality());
+            }
+        }
+        for (Address address : addresses) {
+            if (address != null && isPlaceName(address.getSubLocality())) {
+                return clean(address.getSubLocality());
+            }
+        }
+        return "";
     }
 
     static String regionLabel(Address address, String primary) {
@@ -34,7 +50,7 @@ final class LocationNaming {
         return String.join(" · ", parts);
     }
 
-    private static boolean usable(String value) {
+    static boolean isPlaceName(String value) {
         String name = clean(value);
         if (name.isEmpty() || name.matches("[-+\\d.,°;\\s]+")) return false;
         String lower = name.toLowerCase(Locale.ROOT);

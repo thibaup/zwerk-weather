@@ -183,7 +183,11 @@ public final class CombinedForecastWidgetProvider extends AppWidgetProvider {
             } else if (data.hasPrecipitationAmount) {
                 meta = precipInches ? "0 in" : "0 mm";
             } else if (data.hasPrecipitationProbability) {
-                meta = "0%";
+                int maxProbability = 0;
+                for (CombinedForecastData.DayPoint day : data.days) {
+                    maxProbability = Math.max(maxProbability, day.probability);
+                }
+                meta = maxProbability + "%";
             }
         }
         if (meta.isEmpty()) {

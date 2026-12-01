@@ -12,10 +12,16 @@ import java.util.List;
 
 /** Saved forecast intervals, with widget labels following the phone's clock. */
 final class WeatherWidgetTimeline {
+    static final String HOURLY_FETCHED_AT = "hourly_fetched_at_ms";
+    static final String DAILY_FETCHED_AT = "daily_fetched_at_ms";
+
     final JSONArray hours;
     final JSONArray days;
     final ZoneId zone;
     final long fetchedAt;
+    final long hourlyFetchedAt;
+    final long dailyFetchedAt;
+    final long retention;
     final long expiresAt;
     final boolean retained;
     final int currentIndex;
@@ -25,17 +31,21 @@ final class WeatherWidgetTimeline {
     private final long[] ends;
 
     WeatherWidgetTimeline(SharedPreferences prefs, long now) {
-        hours = array(prefs.getString(WeatherWidgetProvider.KEY_HOURLY_JSON, ""));
-        days = array(prefs.getString(WeatherWidgetProvider.KEY_DAILY_JSON, ""));
         ZoneId parsedZone;
         try { parsedZone = ZoneId.of(prefs.getString(WeatherWidgetProvider.KEY_ZONE, "")); }
         catch (Exception ignored) { parsedZone = ZoneId.systemDefault(); }
         zone = parsedZone;
         fetchedAt = prefs.getLong(WeatherWidgetProvider.KEY_UPDATED_EPOCH_MS, 0L);
-        long retention = ForecastClock.retentionMillis(
+        hourlyFetchedAt = prefs.getLong(HOURLY_FETCHED_AT, fetchedAt);
+        dailyFetchedAt = prefs.getLong(DAILY_FETCHED_AT, fetchedAt);
+        retention = ForecastClock.retentionMillis(
                 prefs.getBoolean(WeatherWidgetProvider.KEY_OPEN_METEO, false));
         expiresAt = fetchedAt + retention;
         retained = ForecastClock.withinAge(fetchedAt, now, retention);
+        hours = retained && ForecastClock.withinAge(hourlyFetchedAt, now, retention)
+                ? array(prefs.getString(WeatherWidgetProvider.KEY_HOURLY_JSON, "")) : new JSONArray();
+        days = retained && ForecastClock.withinAge(dailyFetchedAt, now, retention)
+                ? array(prefs.getString(WeatherWidgetProvider.KEY_DAILY_JSON, "")) : new JSONArray();
         starts = new long[hours.length()];
         ends = new long[hours.length()];
         for (int i = 0; i < hours.length(); i++) {
@@ -117,9 +127,16 @@ final class WeatherWidgetTimeline {
         return null;
     }
 
+    long forecastFetchedAt(boolean needsDaily) {
+        long oldest = Math.min(fetchedAt, hourlyFetchedAt);
+        return needsDaily ? Math.min(oldest, dailyFetchedAt) : oldest;
+    }
+
     long nextChange(long now) {
         if (!retained) return 0L;
         long next = expiresAt;
+        if (hours.length() > 0) next = Math.min(next, hourlyFetchedAt + retention);
+        if (days.length() > 0) next = Math.min(next, dailyFetchedAt + retention);
         for (int i = 0; i < starts.length; i++) {
             if (starts[i] > now) next = Math.min(next, starts[i]);
             if (ends[i] > now) next = Math.min(next, ends[i]);

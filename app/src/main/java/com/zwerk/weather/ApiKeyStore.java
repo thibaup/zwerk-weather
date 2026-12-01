@@ -10,6 +10,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 
@@ -54,7 +55,7 @@ final class ApiKeyStore {
         }
     }
 
-    static void write(Context context, String fileName, String value) {
+    static void write(Context context, String fileName, String value) throws IOException {
         if (context == null || fileName == null || fileName.trim().isEmpty()) return;
         Context app = context.getApplicationContext();
         if (app == null) app = context;
@@ -64,16 +65,13 @@ final class ApiKeyStore {
                 deleteLocked(app.getFilesDir(), fileName);
                 return;
             }
-            String payload = trimmed;
             try {
-                String encrypted = encrypt(trimmed);
-                if (encrypted != null) payload = encrypted;
-            } catch (Exception ignored) {
-                // Fall back to plaintext only if the OEM keystore is broken.
-            }
-            try {
+                String payload = encrypt(trimmed);
+                if (payload == null) throw new IOException("Android Keystore did not encrypt the key");
                 writeAtomically(app.getFilesDir(), fileName, payload);
-            } catch (Exception ignored) { }
+            } catch (Exception error) {
+                throw new IOException("Could not save the encrypted API key", error);
+            }
         }
     }
 
@@ -137,8 +135,12 @@ final class ApiKeyStore {
     }
 
     private static SecretKey getOrCreateKey() throws Exception {
-        SecretKey existing = loadExistingKey();
-        if (existing != null) return existing;
+        try {
+            SecretKey existing = loadExistingKey();
+            if (existing != null) return existing;
+        } catch (Exception ignored) {
+            deleteKeyQuietly();
+        }
         KeyGenerator generator = KeyGenerator.getInstance(
                 KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER);
         KeyGenParameterSpec spec = new KeyGenParameterSpec.Builder(
@@ -150,6 +152,16 @@ final class ApiKeyStore {
                 .build();
         generator.init(spec);
         return generator.generateKey();
+    }
+
+    private static void deleteKeyQuietly() {
+        try {
+            KeyStore keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER);
+            keyStore.load(null);
+            if (keyStore.containsAlias(KEY_ALIAS)) {
+                keyStore.deleteEntry(KEY_ALIAS);
+            }
+        } catch (Exception ignored) { }
     }
 
     private static String readUtf8Trimmed(File file) {
@@ -171,7 +183,7 @@ final class ApiKeyStore {
         File target = new File(dir, fileName);
         File temp = new File(dir, fileName + ".tmp");
         try {
-            if (temp.exists() && !temp.delete()) return;
+            if (temp.exists() && !temp.delete()) throw new IOException("Could not prepare key file");
             byte[] encoded = content.getBytes(StandardCharsets.UTF_8);
             try (FileOutputStream out = new FileOutputStream(temp)) {
                 out.write(encoded);

@@ -22,7 +22,7 @@
         android:orientation="vertical">
         <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="20dp"
+            android:layout_height="23dp"
             android:orientation="horizontal"
             android:gravity="center_vertical">
             <TextView
@@ -37,10 +37,10 @@
                 android:fontFamily="sans-serif-medium"
                 android:text="@string/combined_forecast_widget_preview_title"
                 android:textColor="#FFFFFFFF"
-                android:textSize="13sp"
+                android:textSize="14.5sp"
                 android:autoSizeTextType="uniform"
-                android:autoSizeMinTextSize="10sp"
-                android:autoSizeMaxTextSize="14sp"
+                android:autoSizeMinTextSize="11sp"
+                android:autoSizeMaxTextSize="16sp"
                 android:autoSizeStepGranularity="1sp" />
             <TextView
                 android:id="@+id/forecast_widget_meta"
@@ -54,7 +54,7 @@
                 android:fontFamily="sans-serif-medium"
                 android:text=""
                 android:textColor="#D8B8E8FF"
-                android:textSize="11sp" />
+                android:textSize="12.5sp" />
         </LinearLayout>
         <ImageView
             android:id="@+id/forecast_widget_chart"

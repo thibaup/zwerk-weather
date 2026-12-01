@@ -105,6 +105,7 @@ final class WidgetBackgroundAccess {
     static Dialog showDialog(Activity activity, Runnable dismissed) {
         if (activity.isFinishing() || activity.isDestroyed() || !needsReminder(activity)) return null;
         Dialog dialog = new Dialog(activity);
+        ActivityChrome.trackDialog(activity, dialog);
         dialog.setOwnerActivity(activity);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         ScrollView scroll = new ScrollView(activity);

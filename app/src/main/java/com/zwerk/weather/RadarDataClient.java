@@ -143,11 +143,10 @@ final class RadarDataClient {
         this.context.getSharedPreferences("WEATHER_UI", Context.MODE_PRIVATE).edit().remove("radar_source").apply();
         tileDirectory = new File(this.context.getCacheDir(), "radar_tiles_v1");
         timelineFile = new File(this.context.getCacheDir(), "radar_timeline_v1.json");
-        try {
-            metadataIo.execute(this::cleanupTiles);
-        } catch (RejectedExecutionException ignored) {
-            // The cache cleanup is opportunistic; normal reads remain safe without it.
-        }
+        Thread cleanupThread = new Thread(this::cleanupTiles, "radar-tile-cleanup");
+        cleanupThread.setPriority(Thread.MIN_PRIORITY);
+        cleanupThread.setDaemon(true);
+        cleanupThread.start();
     }
 
     private static ExecutorService newBoundedExecutor(int threads, int queueCapacity) {
@@ -441,7 +440,7 @@ final class RadarDataClient {
 
         if (!(radar ? radarIo : baseIo).submit(url, load)) {
             completeImageRequest(
-                    url, radar, request, null, true, TRANSIENT_IMAGE_BACKOFF_MS);
+                    url, radar, request, null, false, 0L);
         }
         return null;
     }
@@ -483,7 +482,11 @@ final class RadarDataClient {
             }
         }
 
-        if (callbacks == null) return;
+        if (callbacks == null) {
+            (radar ? radarIo : baseIo).finish(url);
+            return;
+        }
+        (radar ? radarIo : baseIo).finish(url);
         final ArrayList<Runnable> deliveredCallbacks = callbacks;
         final int generation = request.generation;
         Runnable deliver = () -> {
@@ -654,8 +657,10 @@ final class RadarDataClient {
         long totalBytes = 0L;
         for (File file : files) {
             if (!file.isFile()) continue;
-            if (file.getName().startsWith("google_")) { file.delete(); continue; }
-            long maxAge = file.getName().startsWith("osm_")
+            String name = file.getName();
+            if (name.endsWith(".bak") || name.endsWith(".tmp")) continue;
+            if (name.startsWith("google_")) { file.delete(); continue; }
+            long maxAge = name.startsWith("osm_")
                     ? OSM_TILE_AGE_MS : RADAR_TILE_AGE_MS;
             long modified = file.lastModified();
             long age = now - modified;

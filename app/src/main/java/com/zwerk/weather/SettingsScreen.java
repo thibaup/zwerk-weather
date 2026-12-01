@@ -1,7 +1,6 @@
 package com.zwerk.weather;
 
 import android.Manifest;
-import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.Dialog;
 import android.app.NotificationManager;
@@ -12,15 +11,11 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
-import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Rect;
-import android.graphics.RectF;
-import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
@@ -29,7 +24,6 @@ import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.SystemClock;
 import android.text.InputType;
 import android.text.method.PasswordTransformationMethod;
 import android.view.Gravity;
@@ -73,19 +67,18 @@ final class SettingsScreen extends android.content.ContextWrapper {
     static final String EXTRA_PRECIPITATION_PROVIDER_CHANGED =
             "com.zwerk.weather.extra.PRECIPITATION_PROVIDER_CHANGED";
     public static final String ACTION_REFRESH = "refresh";
-    public static final String ACTION_DEVICE_LOCATION = "device_location";
-    public static final String ACTION_ADVANCED_COORDINATES = "advanced_coordinates";
-    public static final String ACTION_SELECTED_CITY = "selected_city";
     public static final String ACTION_PREFERENCES_CHANGED = "preferences_changed";
     public static final String ACTION_API_KEY_CHANGED = "api_key_changed";
     public static final String ACTION_OPEN_METEO_KEY_CHANGED = "open_meteo_key_changed";
+    public static final String ACTION_OPEN_WEATHER_KEY_CHANGED = "open_weather_key_changed";
 
     private static final String UI_PREFS = "WEATHER_UI";
-    private static final String API_KEY_FILE = "weather_api_key";
     private static final String API_KEY_GUIDE_URL =
             "https://developers.google.com/maps/documentation/weather/get-api-key";
     private static final String GOOGLE_CLOUD_CREDENTIALS_URL =
             "https://console.cloud.google.com/apis/credentials";
+    private static final String OPENWEATHER_API_KEYS_URL =
+            "https://home.openweathermap.org/api_keys";
     static final String PROJECT_GITHUB_URL =
             "https://github.com/thibaup/zwerk-weather";
     static final String PREF_SUPPORT_PROMPT_HANDLED = "support_prompt_handled";
@@ -98,7 +91,7 @@ final class SettingsScreen extends android.content.ContextWrapper {
     private static final String PREF_VISIBILITY_UNIT = "visibility_unit";
     private static final String PREF_AIR_QUALITY = "google_air_quality_enabled";
     private static final String PREF_POLLEN = "google_pollen_enabled";
-    static final String PREF_PRECIPITATION_PAGE = "precipitation_page_enabled";
+    private static final String PREF_PRECIPITATION_PAGE = WeatherPreferences.PREF_PRECIPITATION_PAGE;
     static final String PREF_RADAR_PAGE = "radar_page_enabled";
     private static final String PREF_SETTINGS_SCENE = "settings_scene";
     private static final String PREF_SETTINGS_DAYTIME = "settings_daytime";
@@ -113,15 +106,18 @@ final class SettingsScreen extends android.content.ContextWrapper {
     private static final String STATE_INITIAL_DETAILS = "state_initial_details";
     private static final String STATE_INITIAL_PRECIPITATION_PAGE = "state_initial_precipitation_page";
     private static final String STATE_INITIAL_RADAR_PAGE = "state_initial_radar_page";
-    private static final String STATE_INITIAL_COMBINED_FORECAST = "state_initial_combined_forecast";
     private static final String STATE_API_KEY_CHANGED = "state_api_key_changed";
     private static final String STATE_TEMPERATURE_CHANGED = "state_temperature_changed";
     private static final String STATE_DISPLAY_CHANGED = "state_display_changed";
-    private static final String EXTRA_UNITS_PAGE = "com.zwerk.weather.extra.UNITS_PAGE";
-    private static final String EXTRA_API_PAGE = "com.zwerk.weather.extra.API_PAGE";
-    private static final int REQUEST_UNITS_PAGE = 91;
-    private static final int REQUEST_API_PAGE = 92;
+    private static final String EXTRA_SECTION = "com.zwerk.weather.extra.SETTINGS_SECTION";
+    private static final String SECTION_APPEARANCE = "appearance";
+    private static final String SECTION_UNITS = "units";
+    private static final String SECTION_WIDGETS = "widgets";
+    private static final String SECTION_ALERTS = "alerts";
+    private static final String SECTION_API = "api";
+    private static final String SECTION_GENERAL = "general";
     private static final int REQUEST_DIAGNOSTIC_EXPORT = 93;
+    private static final int REQUEST_SECTION_PAGE = 94;
     private static final String TEMP_CELSIUS = "C";
     private static final String TEMP_FAHRENHEIT = "F";
     private static final String WIND_KMH = "km/h";
@@ -141,30 +137,35 @@ final class SettingsScreen extends android.content.ContextWrapper {
     private LinearLayout activeSection;
     private int activeSectionRows;
     private final java.util.ArrayList<SurfaceStyle> surfaceStyles = new java.util.ArrayList<>();
-    private SettingsBackdropView backdrop;
+    private SkySceneView backdrop;
     private String scene = "day";
     private boolean daytime = true;
-    private int surfaceTop = Color.argb(154, 72, 132, 205);
-    private int surfaceBottom = Color.argb(126, 72, 118, 174);
-    private int tileTop = Color.argb(146, 73, 133, 198);
-    private int tileBottom = Color.argb(118, 67, 112, 167);
+    private int surfaceTop = opaqueEnough(GlassDrawable.DAY_CARD_TOP, 154);
+    private int surfaceBottom = opaqueEnough(GlassDrawable.DAY_CARD_BOTTOM, 126);
+    private int tileTop = opaqueEnough(GlassDrawable.DAY_TILE_TOP, 146);
+    private int tileBottom = opaqueEnough(GlassDrawable.DAY_TILE_BOTTOM, 118);
     private int accent = Color.rgb(151, 211, 255);
     private int scrimBase = Color.rgb(8, 55, 120);
     private boolean temperatureUnitChanged;
     private boolean displayUnitChanged;
-    private boolean unitsPage;
-    private boolean apiPage;
+    private String activeSectionPage = "";
     private boolean initialAirQualityEnabled;
     private boolean initialPollenEnabled;
     private boolean initialSevereAlertsEnabled;
     private boolean initialPrecipitationPageEnabled;
     private boolean initialRadarPageEnabled;
-    private boolean initialCombinedForecastEnabled;
+    private boolean initialAnimationsEnabled;
+    private String initialAnimationPerformance;
+    private String initialSkyRenderQuality;
+    private boolean initialShowYesterday;
+    private String initialRadarTheme;
     private String initialProvider;
     private String initialPrecipitationProvider;
     private String initialModel;
     private boolean apiKeyChanged;
     private boolean openMeteoKeyChanged;
+    private boolean openWeatherKeyChanged;
+    private boolean settingsReset;
     private String initialWeatherDetailsSignature;
     private String displayedBudgetProfile;
     private String displayedProvider;
@@ -187,8 +188,13 @@ final class SettingsScreen extends android.content.ContextWrapper {
     }
 
     void initialize(Bundle savedInstanceState) {
-        unitsPage = getIntent().getBooleanExtra(EXTRA_UNITS_PAGE, false);
-        apiPage = getIntent().getBooleanExtra(EXTRA_API_PAGE, false);
+        Intent intent = getIntent();
+        String explicitSection = intent.getStringExtra(EXTRA_SECTION);
+        if (explicitSection != null && !explicitSection.trim().isEmpty()) {
+            activeSectionPage = explicitSection.trim();
+        } else {
+            activeSectionPage = "";
+        }
         readSceneStyle();
         normalizeUnitPreferences();
         SharedPreferences prefs = getSharedPreferences(UI_PREFS, MODE_PRIVATE);
@@ -206,16 +212,23 @@ final class SettingsScreen extends android.content.ContextWrapper {
                 && savedInstanceState.getBoolean(STATE_API_KEY_CHANGED, false);
         openMeteoKeyChanged = savedInstanceState != null
                 && savedInstanceState.getBoolean("open_meteo_key_changed", false);
+        openWeatherKeyChanged = savedInstanceState != null
+                && savedInstanceState.getBoolean("open_weather_key_changed", false);
+        settingsReset = savedInstanceState != null
+                && savedInstanceState.getBoolean("state_settings_reset", false);
         RainAlertManager.reconcile(this);
         SevereAlertManager.reconcile(this);
         if (savedInstanceState == null) {
             initialAirQualityEnabled = prefs.getBoolean(PREF_AIR_QUALITY, true);
             initialPollenEnabled = prefs.getBoolean(PREF_POLLEN, true);
             initialSevereAlertsEnabled = prefs.getBoolean(PREF_SEVERE_ALERTS, false);
-            initialPrecipitationPageEnabled = prefs.getBoolean(PREF_PRECIPITATION_PAGE, true);
+            initialPrecipitationPageEnabled = prefs.getBoolean(PREF_PRECIPITATION_PAGE, WeatherPreferences.DEFAULT_PRECIPITATION_PAGE);
             initialRadarPageEnabled = prefs.getBoolean(PREF_RADAR_PAGE, true);
-            initialCombinedForecastEnabled = prefs.getBoolean(
-                    WeatherPreferences.PREF_COMBINED_FORECAST, false);
+            initialAnimationsEnabled = prefs.getBoolean(PREF_ANIMATIONS, true);
+            initialAnimationPerformance = new WeatherPreferences(this).animationPerformance();
+            initialSkyRenderQuality = new WeatherPreferences(this).skyRenderQuality();
+            initialShowYesterday = prefs.getBoolean(WeatherPreferences.PREF_SHOW_YESTERDAY, false);
+            initialRadarTheme = new WeatherPreferences(this).radarMapTheme();
             initialWeatherDetailsSignature = weatherDetailsSignature(prefs);
         } else {
             initialAirQualityEnabled = savedInstanceState.getBoolean(
@@ -226,12 +239,22 @@ final class SettingsScreen extends android.content.ContextWrapper {
                     STATE_INITIAL_ALERTS, prefs.getBoolean(PREF_SEVERE_ALERTS, false));
             initialPrecipitationPageEnabled = savedInstanceState.getBoolean(
                     STATE_INITIAL_PRECIPITATION_PAGE,
-                    prefs.getBoolean(PREF_PRECIPITATION_PAGE, true));
+                    prefs.getBoolean(PREF_PRECIPITATION_PAGE, WeatherPreferences.DEFAULT_PRECIPITATION_PAGE));
             initialRadarPageEnabled = savedInstanceState.getBoolean(
                     STATE_INITIAL_RADAR_PAGE, prefs.getBoolean(PREF_RADAR_PAGE, true));
-            initialCombinedForecastEnabled = savedInstanceState.getBoolean(
-                    STATE_INITIAL_COMBINED_FORECAST,
-                    prefs.getBoolean(WeatherPreferences.PREF_COMBINED_FORECAST, false));
+            initialAnimationsEnabled = savedInstanceState.getBoolean(
+                    "state_initial_animations", prefs.getBoolean(PREF_ANIMATIONS, true));
+            initialAnimationPerformance = savedInstanceState.getString(
+                    "state_initial_animation_performance",
+                    new WeatherPreferences(this).animationPerformance());
+            initialSkyRenderQuality = savedInstanceState.getString(
+                    "state_initial_sky_render_quality",
+                    new WeatherPreferences(this).skyRenderQuality());
+            initialShowYesterday = savedInstanceState.getBoolean(
+                    "state_initial_show_yesterday",
+                    prefs.getBoolean(WeatherPreferences.PREF_SHOW_YESTERDAY, false));
+            initialRadarTheme = savedInstanceState.getString(
+                    "state_initial_radar_theme", new WeatherPreferences(this).radarMapTheme());
             initialWeatherDetailsSignature = savedInstanceState.getString(
                     STATE_INITIAL_DETAILS, weatherDetailsSignature(prefs));
             temperatureUnitChanged = savedInstanceState.getBoolean(
@@ -251,14 +274,30 @@ final class SettingsScreen extends android.content.ContextWrapper {
         WeatherPreferences preferences = new WeatherPreferences(this);
         String temperature = preferences.temperatureUnit();
         boolean fahrenheit = TEMP_FAHRENHEIT.equals(temperature);
-        prefs.edit()
-                .putString(PREF_TEMPERATURE_UNIT, temperature)
-                .putString(PREF_WIND_UNIT, preferences.windUnit(fahrenheit))
-                .putString(PREF_PRESSURE_UNIT, preferences.pressureUnit())
-                .putString(PREF_VISIBILITY_UNIT, preferences.visibilityUnit(fahrenheit))
-                .putString(WeatherPreferences.PREF_PRECIPITATION_UNIT,
-                        preferences.precipitationUnit(fahrenheit))
-                .apply();
+        SharedPreferences.Editor editor = prefs.edit();
+        boolean changed = false;
+        if (prefs.contains(PREF_TEMPERATURE_UNIT)) {
+            editor.putString(PREF_TEMPERATURE_UNIT, temperature);
+            changed = true;
+        }
+        if (prefs.contains(PREF_WIND_UNIT)) {
+            editor.putString(PREF_WIND_UNIT, preferences.windUnit(fahrenheit));
+            changed = true;
+        }
+        if (prefs.contains(PREF_PRESSURE_UNIT)) {
+            editor.putString(PREF_PRESSURE_UNIT, preferences.pressureUnit());
+            changed = true;
+        }
+        if (prefs.contains(PREF_VISIBILITY_UNIT)) {
+            editor.putString(PREF_VISIBILITY_UNIT, preferences.visibilityUnit(fahrenheit));
+            changed = true;
+        }
+        if (prefs.contains(WeatherPreferences.PREF_PRECIPITATION_UNIT)) {
+            editor.putString(WeatherPreferences.PREF_PRECIPITATION_UNIT,
+                    preferences.precipitationUnit(fahrenheit));
+            changed = true;
+        }
+        if (changed) editor.apply();
     }
 
     private void readSceneStyle() {
@@ -279,10 +318,10 @@ final class SettingsScreen extends android.content.ContextWrapper {
         int fallbackTileTop;
         int fallbackTileBottom;
         if ("night".equals(scene)) {
-            fallbackTop = Color.argb(164, 18, 44, 84);
-            fallbackBottom = Color.argb(136, 8, 24, 52);
-            fallbackTileTop = Color.argb(154, 20, 48, 90);
-            fallbackTileBottom = Color.argb(124, 9, 27, 56);
+            fallbackTop = opaqueEnough(GlassDrawable.NIGHT_CARD_TOP, 164);
+            fallbackBottom = opaqueEnough(GlassDrawable.NIGHT_CARD_BOTTOM, 136);
+            fallbackTileTop = opaqueEnough(GlassDrawable.NIGHT_TILE_TOP, 154);
+            fallbackTileBottom = opaqueEnough(GlassDrawable.NIGHT_TILE_BOTTOM, 124);
             scrimBase = Color.rgb(3, 13, 31);
         } else if ("rain".equals(scene) || "thunder".equals(scene) || "fog".equals(scene)) {
             fallbackTop = Color.argb(166, 49, 70, 89);
@@ -298,10 +337,10 @@ final class SettingsScreen extends android.content.ContextWrapper {
             fallbackTileBottom = Color.argb(120, 54, 83, 110);
             scrimBase = Color.rgb(58, 84, 108);
         } else {
-            fallbackTop = Color.argb(154, 72, 132, 205);
-            fallbackBottom = Color.argb(126, 72, 118, 174);
-            fallbackTileTop = Color.argb(146, 73, 133, 198);
-            fallbackTileBottom = Color.argb(118, 67, 112, 167);
+            fallbackTop = opaqueEnough(GlassDrawable.DAY_CARD_TOP, 154);
+            fallbackBottom = opaqueEnough(GlassDrawable.DAY_CARD_BOTTOM, 126);
+            fallbackTileTop = opaqueEnough(GlassDrawable.DAY_TILE_TOP, 146);
+            fallbackTileBottom = opaqueEnough(GlassDrawable.DAY_TILE_BOTTOM, 118);
             scrimBase = Color.rgb(8, 55, 120);
         }
 
@@ -351,29 +390,7 @@ final class SettingsScreen extends android.content.ContextWrapper {
 
     private void configureWindow() {
         Window window = getWindow();
-        window.setStatusBarColor(Color.TRANSPARENT);
-        window.setNavigationBarColor(Color.TRANSPARENT);
-        window.setNavigationBarDividerColor(Color.TRANSPARENT);
-        if (Build.VERSION.SDK_INT >= 29) {
-            window.setStatusBarContrastEnforced(false);
-            window.setNavigationBarContrastEnforced(false);
-        }
-        View decor = window.getDecorView();
-        if (Build.VERSION.SDK_INT >= 30) {
-            window.setDecorFitsSystemWindows(false);
-            WindowInsetsController controller = decor.getWindowInsetsController();
-            if (controller != null) {
-                controller.setSystemBarsAppearance(
-                        0,
-                        WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                                | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
-            }
-        } else {
-            decor.setSystemUiVisibility(
-                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
-        }
+        ActivityChrome.configureEdgeToEdge(window, Color.TRANSPARENT, false);
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
     }
 
@@ -386,208 +403,71 @@ final class SettingsScreen extends android.content.ContextWrapper {
         FrameLayout root = null;
         ScrollView scroll = null;
         if (embeddedContainer == null) {
-        root = new FrameLayout(this);
-        root.setBackgroundColor(scrimBase);
+            root = new FrameLayout(this);
+            root.setBackgroundColor(scrimBase);
 
-        backdrop = new SettingsBackdropView(this, scene, daytime);
-        backdrop.setAnimationRunning(getSharedPreferences(UI_PREFS, MODE_PRIVATE)
-                .getBoolean(PREF_ANIMATIONS, true));
-        root.addView(backdrop, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT));
+            backdrop = new SkySceneView(this, SkySceneView.Style.SETTINGS_BACKDROP,
+                    SkySceneView.sceneForKey(scene, daytime), true, scrimBase);
+            backdrop.setAnimationRunning(getSharedPreferences(UI_PREFS, MODE_PRIVATE)
+                    .getBoolean(PREF_ANIMATIONS, true));
+            root.addView(backdrop, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
 
-        View scrim = new View(this);
-        GradientDrawable scrimBackground = new GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{
-                        Color.argb(104, Color.red(scrimBase), Color.green(scrimBase), Color.blue(scrimBase)),
-                        Color.argb(142, 4, 12, 25),
-                        Color.argb(178, 3, 9, 19)
-                });
-        scrim.setBackground(scrimBackground);
-        root.addView(scrim, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT));
+            View scrim = new View(this);
+            GradientDrawable scrimBackground = new GradientDrawable(
+                    GradientDrawable.Orientation.TOP_BOTTOM,
+                    new int[]{
+                            Color.argb(104, Color.red(scrimBase), Color.green(scrimBase), Color.blue(scrimBase)),
+                            Color.argb(142, 4, 12, 25),
+                            Color.argb(178, 3, 9, 19)
+                    });
+            scrim.setBackground(scrimBackground);
+            root.addView(scrim, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
 
-        scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        scroll.setClipToPadding(false);
-        scroll.setVerticalScrollBarEnabled(false);
-        scroll.setOverScrollMode(View.OVER_SCROLL_ALWAYS);
-        root.addView(scroll, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT));
-
+            scroll = new ScrollView(this);
+            scroll.setFillViewport(true);
+            scroll.setClipToPadding(false);
+            scroll.setVerticalScrollBarEnabled(false);
+            scroll.setOverScrollMode(View.OVER_SCROLL_ALWAYS);
+            root.addView(scroll, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
         }
+
         page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
+        page.setFocusableInTouchMode(true);
+        page.setDescendantFocusability(ViewGroup.FOCUS_BEFORE_DESCENDANTS);
         if (embeddedContainer == null) {
             page.setPadding(dp(18), 0, dp(18), dp(32));
             scroll.addView(page, new ScrollView.LayoutParams(-1, -2));
         }
 
-        LinearLayout header = new LinearLayout(this);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        page.addView(header, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(60)));
-
-        if (embeddedContainer == null) {
-        SettingsBackButton back = new SettingsBackButton(this);
-        back.setContentDescription(getString(R.string.settings_back));
-        back.setClickable(true);
-        back.setFocusable(true);
-        back.setOnClickListener(v -> handleBack());
-        header.addView(back, new LinearLayout.LayoutParams(dp(48), dp(60)));
-
-        }
-
-        String pageTitle = unitsPage ? getString(R.string.settings_units_title)
-                : apiPage ? "API settings" : getString(R.string.settings_title);
-        TextView title = text(pageTitle, 25f, PRIMARY, false);
-        title.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(0, dp(60), 1f);
-        titleLp.setMarginStart(embeddedContainer == null ? dp(12) : 0);
-        header.addView(title, titleLp);
-
         activeSection = null;
         activeSectionRows = 0;
-        if (unitsPage) {
-            addSectionHeading(getString(R.string.settings_measurement_units));
-            addUnitRows(page);
-        } else if (apiPage) {
-            addSectionHeading("Data sources");
-            addApiSettingsRows();
+        if (SECTION_APPEARANCE.equals(activeSectionPage)) {
+            buildSubPageHeader("Appearance & Display", "Pages, animations, glass opacity, and map style");
+            buildAppearancePage();
+        } else if (SECTION_UNITS.equals(activeSectionPage)) {
+            buildSubPageHeader(getString(R.string.settings_units_title), "Measurements and time format");
+            buildUnitsPage();
+        } else if (SECTION_WIDGETS.equals(activeSectionPage)) {
+            buildSubPageHeader("Widgets", "Home-screen style, colour, and refresh access");
+            buildWidgetsPage();
+        } else if (SECTION_ALERTS.equals(activeSectionPage)) {
+            buildSubPageHeader(getString(R.string.settings_alerts), "Rain and severe weather notifications");
+            buildAlertsPage();
+        } else if (SECTION_API.equals(activeSectionPage)) {
+            buildSubPageHeader("Data Sources & API", "Providers, keys, and request limits");
+            buildApiPage();
+        } else if (SECTION_GENERAL.equals(activeSectionPage)) {
+            buildSubPageHeader("General & Diagnostics", "Language, updates, logs, and reset");
+            buildGeneralPage();
         } else {
-            addSectionHeading(getString(R.string.settings_display));
-            boolean combinedForecastEnabled = getSharedPreferences(UI_PREFS, MODE_PRIVATE)
-                    .getBoolean(WeatherPreferences.PREF_COMBINED_FORECAST, false);
-            addSwitchRow(
-                    "Combine forecast & rain",
-                    "Show rain precipitation inside the multi-day forecast and today's hourly graph.",
-                    WeatherPreferences.PREF_COMBINED_FORECAST,
-                    false);
-            if (!combinedForecastEnabled) {
-                addSwitchRow(
-                        getString(R.string.settings_precipitation_page),
-                        getString(R.string.settings_precipitation_page_summary),
-                        PREF_PRECIPITATION_PAGE,
-                        true);
-            }
-            addSwitchRow(
-                    getString(R.string.settings_radar_page),
-                    getString(R.string.settings_radar_page_summary),
-                    PREF_RADAR_PAGE,
-                    true);
-            if (!OpenMeteoConfig.isOpenMeteo(this)) {
-                addSwitchRow("Show Yesterday",
-                        "Add Yesterday to Forecast. Earlier hours today stay visible.",
-                        WeatherPreferences.PREF_SHOW_YESTERDAY, false);
-            }
-            addActionRow(
-                    getString(R.string.settings_weather_details),
-                    getString(R.string.settings_weather_details_summary),
-                    () -> startActivity(new Intent(this, WeatherDetailSettingsActivity.class)));
-            addActionRow(getString(R.string.settings_units_title),
-                    getString(R.string.settings_units_summary),
-                    () -> startActivityForResult(new Intent(this, SettingsActivity.class)
-                            .putExtra(EXTRA_UNITS_PAGE, true), REQUEST_UNITS_PAGE));
-            addSwitchRow(
-                    getString(R.string.settings_weather_animations),
-                    "",
-                    PREF_ANIMATIONS,
-                    true);
-            addPercentSliderRow("Tile transparency", WeatherPreferences.PREF_TILE_TRANSPARENCY,
-                    WeatherPreferences.DEFAULT_TILE_TRANSPARENCY, () -> {
-                        for (SurfaceStyle style : surfaceStyles) style.apply();
-                        if (activity instanceof MainActivity) ((MainActivity) activity).applyTileTransparency();
-                    });
-            addActionRow("Radar map appearance", radarMapThemeLabel(), this::showRadarMapThemeDialog);
-
-            addSectionHeading("Widgets");
-            addPercentSliderRow("Background transparency", WeatherWidgetProvider.PREF_TRANSPARENCY,
-                    15, () -> WeatherWidgetProvider.requestRefresh(this));
-            addSwitchRow("Gradient background", "", WeatherWidgetProvider.PREF_GRADIENT, true);
-            addActionRow("Background colour", "", this::showWidgetColourDialog);
-            if (WidgetRefreshManager.hasWidgets(this)) {
-                addActionRow("Configure home-screen widget", "", this::showWidgetConfigurationPicker);
-            }
-            if (displayedWidgetBackgroundReminder) {
-                addActionRow(getString(R.string.widget_background_title),
-                        getString(R.string.widget_background_summary), () -> {
-                            if (widgetBackgroundDialog == null) {
-                                widgetBackgroundDialog = WidgetBackgroundAccess.showDialog(activity, () -> {
-                                    widgetBackgroundDialog = null;
-                                    if (!activity.isFinishing() && !activity.isDestroyed()) onResume();
-                                });
-                            }
-                        });
-            }
-
-            addSectionHeading(getString(R.string.settings_alerts));
-            addSwitchRow(
-                    getString(R.string.settings_rain_alerts),
-                    "",
-                    PREF_RAIN_ALERTS,
-                    false);
-            if (!OpenMeteoConfig.isOpenMeteo(this)) {
-                addSwitchRow(getString(R.string.settings_severe_weather_alerts),
-                        "", PREF_SEVERE_ALERTS, false);
-            }
-            if (displayedNotificationsBlocked) {
-                addActionRow(getString(R.string.settings_enable_alert_notifications), "", () -> {
-                    Intent notificationSettings = new Intent(
-                            android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                            .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, getPackageName());
-                    try {
-                        startActivity(notificationSettings);
-                    } catch (Exception ignored) {
-                        Toast.makeText(this,
-                                UiTranslations.text(this, "Couldn’t open notification settings."),
-                                Toast.LENGTH_SHORT).show();
-                    }
-                });
-            }
-
-            addSectionHeading(getString(R.string.settings_section_app));
-            addActionRow(
-                    getString(R.string.settings_app_language),
-                    AppLocaleManager.selectedLanguageLabel(this),
-                    this::showLanguageDialog);
-            addActionRow(getString(R.string.settings_hour_format),
-                    WeatherTimeFormat.label(this), this::showHourFormatDialog);
-            addActionRow(
-                    getString(R.string.settings_check_updates),
-                    getString(R.string.settings_check_updates_summary),
-                    () -> UpdateChecker.checkForUpdates(activity, true));
-            addActionRow(
-                    getString(R.string.settings_preview_weather_scenes),
-                    "",
-                    this::showScenePreview);
-            addActionRow("API settings",
-                    "Weather sources, keys, and request limits",
-                    () -> startActivityForResult(new Intent(this, SettingsActivity.class)
-                            .putExtra(EXTRA_API_PAGE, true), REQUEST_API_PAGE));
-            addActionRow("Reset all settings", "Restore defaults. Saved cities and API keys are kept.",
-                    this::showResetSettingsDialog);
-            addActionRow(getString(R.string.settings_export_logs),
-                    getString(R.string.settings_export_logs_summary), this::exportDiagnosticLogs);
-            activeSection = null;
-            activeSectionRows = 0;
-            addGitHubStarCard();
-
-            String versionName = "";
-            try {
-                versionName = getPackageManager()
-                        .getPackageInfo(getPackageName(), 0).versionName;
-            } catch (Exception ignored) {
-                // Keep the footer usable if package metadata is unavailable.
-            }
-            TextView footer = text(getString(R.string.settings_version_format,
-                    versionName == null ? "" : versionName),
-                    12f, Color.argb(170, 210, 222, 236), false);
-            footer.setGravity(Gravity.CENTER);
-            footer.setPadding(dp(4), dp(28), dp(4), dp(8));
-            page.addView(footer);
+            buildHubUi();
         }
 
         if (embeddedContainer != null) {
@@ -607,6 +487,506 @@ final class SettingsScreen extends android.content.ContextWrapper {
             return insets;
         });
         root.requestApplyInsets();
+    }
+
+    private void buildSubPageHeader(String pageTitle, String subtitleText) {
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(0, dp(6), 0, dp(4));
+        page.addView(header, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        if (embeddedContainer == null) {
+            SettingsBackButton back = new SettingsBackButton(this);
+            back.setContentDescription(getString(R.string.settings_back));
+            back.setClickable(true);
+            back.setFocusable(true);
+            back.setOnClickListener(v -> handleBack());
+            header.addView(back, new LinearLayout.LayoutParams(dp(44), dp(52)));
+        }
+
+        LinearLayout titleColumn = new LinearLayout(this);
+        titleColumn.setOrientation(LinearLayout.VERTICAL);
+        TextView title = text(pageTitle, 24f, PRIMARY, false);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        titleColumn.addView(title);
+        if (subtitleText != null && !subtitleText.isEmpty()) {
+            TextView sub = text(subtitleText, 12.5f, SECONDARY, false);
+            sub.setPadding(0, dp(2), 0, 0);
+            titleColumn.addView(sub);
+        }
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(0, -2, 1f);
+        titleLp.setMarginStart(embeddedContainer == null ? dp(8) : 0);
+        header.addView(titleColumn, titleLp);
+    }
+
+    private void buildHubUi() {
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(0, dp(4), 0, dp(6));
+        page.addView(header, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        if (embeddedContainer == null) {
+            SettingsBackButton back = new SettingsBackButton(this);
+            back.setContentDescription(getString(R.string.settings_back));
+            back.setClickable(true);
+            back.setFocusable(true);
+            back.setOnClickListener(v -> handleBack());
+            header.addView(back, new LinearLayout.LayoutParams(dp(44), dp(52)));
+        }
+
+        TextView title = text(getString(R.string.settings_title), 28f, PRIMARY, false);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(0, -2, 1f);
+        if (embeddedContainer == null) titleLp.setMarginStart(dp(8));
+        header.addView(title, titleLp);
+
+        if (displayedNotificationsBlocked) {
+            int warnTint = Color.rgb(255, 198, 92);
+            addAttentionBanner(page, warnTint,
+                    "Alert notifications are turned off",
+                    "Tap to enable notifications in Android settings",
+                    this::openSystemNotificationSettings);
+        }
+        if (displayedWidgetBackgroundReminder) {
+            addAttentionBanner(page, accent,
+                    getString(R.string.widget_background_title),
+                    getString(R.string.widget_background_summary),
+                    this::openWidgetBackgroundReminderDialog);
+        }
+
+        addCategoryGroupHeading(page, "WEATHER & DISPLAY");
+        LinearLayout displayCard = createCardContainer(page);
+        addHubCategoryRow(displayCard, false, SettingsIconView.APPEARANCE, Color.rgb(122, 206, 255),
+                "Appearance & Display", "",
+                () -> openSection(SECTION_APPEARANCE));
+        addHubCategoryRow(displayCard, true, SettingsIconView.UNITS, Color.rgb(112, 226, 212),
+                "Units & Format", "",
+                () -> openSection(SECTION_UNITS));
+        addHubCategoryRow(displayCard, true, SettingsIconView.WIDGETS, Color.rgb(160, 184, 255),
+                "Widgets", "",
+                () -> openSection(SECTION_WIDGETS));
+        addHubCategoryRow(displayCard, true, SettingsIconView.ALERTS, Color.rgb(255, 202, 114),
+                "Alerts & Notifications", "",
+                () -> openSection(SECTION_ALERTS));
+
+        addCategoryGroupHeading(page, "SOURCES & APP");
+        LinearLayout appCard = createCardContainer(page);
+        addHubCategoryRow(appCard, false, SettingsIconView.API, Color.rgb(186, 174, 255),
+                "Data Sources & API", "",
+                () -> openSection(SECTION_API));
+        addHubCategoryRow(appCard, true, SettingsIconView.GENERAL, Color.rgb(198, 214, 232),
+                "General & Diagnostics", "",
+                () -> openSection(SECTION_GENERAL));
+
+        addCompactGitHubStarCard(page);
+
+        String versionName = "";
+        try {
+            versionName = getPackageManager()
+                    .getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Exception ignored) {
+            // Keep the footer usable if package metadata is unavailable.
+        }
+        TextView footer = text(getString(R.string.settings_version_format,
+                versionName == null ? "" : versionName),
+                12f, Color.argb(170, 210, 222, 236), false);
+        footer.setGravity(Gravity.CENTER);
+        footer.setPadding(dp(4), dp(22), dp(4), dp(24));
+        page.addView(footer);
+    }
+
+    private void buildAppearancePage() {
+        addCategoryGroupHeading(page, "PAGES & LAYOUT");
+        startSectionCard();
+        addSwitchRow(
+                getString(R.string.settings_precipitation_page),
+                getString(R.string.settings_precipitation_page_summary),
+                PREF_PRECIPITATION_PAGE,
+                WeatherPreferences.DEFAULT_PRECIPITATION_PAGE);
+        addSwitchRow(
+                getString(R.string.settings_radar_page),
+                getString(R.string.settings_radar_page_summary),
+                PREF_RADAR_PAGE,
+                true);
+        if (OpenMeteoConfig.isGoogle(this)) {
+            addSwitchRow("Show Yesterday",
+                    "Add Yesterday to Forecast. Earlier hours today stay visible.",
+                    WeatherPreferences.PREF_SHOW_YESTERDAY, false);
+        }
+        addActionRow(
+                getString(R.string.settings_weather_details),
+                getString(R.string.settings_weather_details_summary),
+                () -> startActivity(new Intent(this, WeatherDetailSettingsActivity.class)));
+
+        addCategoryGroupHeading(page, "VISUALS & MAP");
+        startSectionCard();
+        addSwitchRow(
+                getString(R.string.settings_weather_animations),
+                "Animated sky, clouds, rain, and snow",
+                PREF_ANIMATIONS,
+                true);
+        addActionRow("Animation performance", animationPerformanceLabel(),
+                this::showAnimationPerformanceDialog);
+        addActionRow("Render detail", skyRenderQualityLabel(),
+                this::showSkyRenderQualityDialog);
+        addPercentSliderRow("Tile transparency", WeatherPreferences.PREF_TILE_TRANSPARENCY,
+                WeatherPreferences.DEFAULT_TILE_TRANSPARENCY, () -> {
+                    for (SurfaceStyle style : surfaceStyles) style.apply();
+                    if (activity instanceof MainActivity) ((MainActivity) activity).applyTileTransparency();
+                });
+        addActionRow("Radar map appearance", radarMapThemeLabel(), this::showRadarMapThemeDialog);
+        addActionRow(
+                getString(R.string.settings_preview_weather_scenes),
+                "Test day, night, rain, thunder, snow, and fog",
+                this::showScenePreview);
+    }
+
+    private void buildUnitsPage() {
+        addCategoryGroupHeading(page, getString(R.string.settings_measurement_units));
+        startSectionCard();
+        addUnitRows(page);
+
+        addCategoryGroupHeading(page, "CLOCK");
+        startSectionCard();
+        addActionRow(getString(R.string.settings_hour_format),
+                WeatherTimeFormat.label(this), this::showHourFormatDialog);
+    }
+
+    private void buildWidgetsPage() {
+        addCategoryGroupHeading(page, "WIDGET STYLE");
+        startSectionCard();
+        addPercentSliderRow("Widget transparency", WeatherWidgetProvider.PREF_TRANSPARENCY,
+                15, () -> WeatherWidgetProvider.requestRefresh(this));
+        addSwitchRow("Background gradient", "Soft vertical shading behind widget content",
+                WeatherWidgetProvider.PREF_GRADIENT, true);
+        addActionRow("Widget background", widgetColourLabel(), this::showWidgetColourDialog);
+
+        if (WidgetRefreshManager.hasWidgets(this) || displayedWidgetBackgroundReminder) {
+            addCategoryGroupHeading(page, "HOME-SCREEN WIDGETS");
+            startSectionCard();
+            if (WidgetRefreshManager.hasWidgets(this)) {
+                addActionRow("Configure home-screen widget",
+                        "Choose location and layout for placed widgets",
+                        this::showWidgetConfigurationPicker);
+            }
+            if (displayedWidgetBackgroundReminder) {
+                addActionRow(getString(R.string.widget_background_title),
+                        getString(R.string.widget_background_summary),
+                        this::openWidgetBackgroundReminderDialog);
+            }
+        }
+    }
+
+    private void buildAlertsPage() {
+        if (displayedNotificationsBlocked) {
+            addAttentionBanner(page, Color.rgb(255, 198, 92),
+                    getString(R.string.settings_enable_alert_notifications),
+                    "Notifications are blocked by Android. Tap to allow alerts.",
+                    this::openSystemNotificationSettings);
+        }
+        addCategoryGroupHeading(page, "WEATHER ALERTS");
+        startSectionCard();
+        addSwitchRow(
+                getString(R.string.settings_rain_alerts),
+                "Notify when rain is expected nearby",
+                PREF_RAIN_ALERTS,
+                false);
+        if (!OpenMeteoConfig.isOpenMeteo(this)) {
+            addSwitchRow(getString(R.string.settings_severe_weather_alerts),
+                    "Official weather warnings for your location",
+                    PREF_SEVERE_ALERTS, false);
+        }
+    }
+
+    private void buildApiPage() {
+        addCategoryGroupHeading(page, "PROVIDERS");
+        startSectionCard();
+        addActionRow(getString(R.string.settings_weather_source),
+                OpenMeteoConfig.providerLabel(OpenMeteoConfig.provider(this)),
+                this::showWeatherSourceDialog);
+        addActionRow("Rain source",
+                OpenMeteoConfig.providerLabel(OpenMeteoConfig.precipitationProvider(this)),
+                this::showPrecipitationSourceDialog);
+        if (OpenMeteoConfig.isOpenMeteo(this)
+                || OpenMeteoConfig.isPrecipitationOpenMeteo(this)) {
+            addActionRow(getString(R.string.settings_open_meteo_model),
+                    OpenMeteoConfig.modelLabel(OpenMeteoConfig.model(this)),
+                    this::showOpenMeteoModelDialog);
+        }
+
+        addCategoryGroupHeading(page, "CREDENTIALS");
+        startSectionCard();
+        addActionRow(
+                "Google API keys",
+                keyPoolSummary(ApiKeyPool.Provider.GOOGLE, getString(R.string.settings_not_configured_tap_add)),
+                () -> showApiKeyPoolDialog(ApiKeyPool.Provider.GOOGLE));
+        addActionRow(
+                "OpenWeather 4.0 API keys",
+                keyPoolSummary(ApiKeyPool.Provider.OPEN_WEATHER, "Tap to add one or more keys"),
+                () -> showApiKeyPoolDialog(ApiKeyPool.Provider.OPEN_WEATHER));
+        if (OpenMeteoConfig.isOpenMeteo(this)
+                || OpenMeteoConfig.isPrecipitationOpenMeteo(this)
+                || ApiKeyPool.hasKeys(this, ApiKeyPool.Provider.OPEN_METEO)) {
+            addActionRow("Open-Meteo customer keys",
+                    keyPoolSummary(ApiKeyPool.Provider.OPEN_METEO, getString(R.string.settings_optional_paid_plans)),
+                    () -> showApiKeyPoolDialog(ApiKeyPool.Provider.OPEN_METEO));
+        }
+
+        addCategoryGroupHeading(page, "USAGE");
+        startSectionCard();
+        addActionRow(
+                getString(R.string.settings_api_request_limits),
+                getString(R.string.settings_api_request_limits_summary),
+                () -> startActivity(new Intent(this, ApiUsageLimitsActivity.class)));
+    }
+
+    private void buildGeneralPage() {
+        addCategoryGroupHeading(page, "APP");
+        startSectionCard();
+        addActionRow(
+                getString(R.string.settings_app_language),
+                AppLocaleManager.selectedLanguageLabel(this),
+                this::showLanguageDialog);
+        addActionRow(
+                getString(R.string.settings_check_updates),
+                getString(R.string.settings_check_updates_summary),
+                () -> UpdateChecker.checkForUpdates(activity, true));
+
+        addCategoryGroupHeading(page, "DIAGNOSTICS & RESET");
+        startSectionCard();
+        addActionRow(getString(R.string.settings_export_logs),
+                getString(R.string.settings_export_logs_summary), this::exportDiagnosticLogs);
+        addActionRow("Reset all settings",
+                "Restore defaults. Saved cities and API keys are kept.",
+                this::showResetSettingsDialog);
+    }
+
+    private void openSection(String section) {
+        Intent intent = new Intent(this, SettingsActivity.class)
+                .putExtra(EXTRA_SECTION, section)
+                .putExtra(EXTRA_SCENE, scene)
+                .putExtra(EXTRA_DAYTIME, daytime)
+                .putExtra(EXTRA_CARD_TOP, surfaceTop)
+                .putExtra(EXTRA_CARD_BOTTOM, surfaceBottom)
+                .putExtra(EXTRA_TILE_TOP, tileTop)
+                .putExtra(EXTRA_TILE_BOTTOM, tileBottom)
+                .putExtra(EXTRA_ACCENT, accent);
+        startActivityForResult(intent, REQUEST_SECTION_PAGE);
+    }
+
+    private void openSystemNotificationSettings() {
+        Intent notificationSettings = new Intent(
+                android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, getPackageName());
+        try {
+            startActivity(notificationSettings);
+        } catch (Exception ignored) {
+            Toast.makeText(this,
+                    UiTranslations.text(this, "Couldn’t open notification settings."),
+                    Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void openWidgetBackgroundReminderDialog() {
+        if (widgetBackgroundDialog == null) {
+            widgetBackgroundDialog = WidgetBackgroundAccess.showDialog(activity, () -> {
+                widgetBackgroundDialog = null;
+                if (!activity.isFinishing() && !activity.isDestroyed()) onResume();
+            });
+        }
+    }
+
+    private void addCategoryGroupHeading(LinearLayout parent, String label) {
+        TextView heading = text(label, 11.5f,
+                Color.argb(235, Color.red(accent), Color.green(accent), Color.blue(accent)),
+                true);
+        heading.setAllCaps(true);
+        heading.setLetterSpacing(0.08f);
+        heading.setPadding(dp(6), dp(16), dp(6), dp(7));
+        parent.addView(heading, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    private LinearLayout createCardContainer(LinearLayout parent) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(0, dp(4), 0, dp(4));
+        card.setBackground(sectionBackground());
+        card.setElevation(dp(1.5f));
+        card.setClipToOutline(true);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        parent.addView(card, lp);
+        return card;
+    }
+
+    private void startSectionCard() {
+        activeSection = createCardContainer(page);
+        activeSectionRows = 0;
+    }
+
+    private void addAttentionBanner(LinearLayout parent, int tintColor, String titleText,
+            String subtitleText, Runnable onClick) {
+        LinearLayout banner = new LinearLayout(this);
+        banner.setOrientation(LinearLayout.HORIZONTAL);
+        banner.setGravity(Gravity.CENTER_VERTICAL);
+        banner.setPadding(dp(14), dp(12), dp(12), dp(12));
+        banner.setClickable(true);
+        banner.setFocusable(true);
+        GradientDrawable bg = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{
+                        Color.argb(58, Color.red(tintColor), Color.green(tintColor), Color.blue(tintColor)),
+                        Color.argb(36, Color.red(tintColor), Color.green(tintColor), Color.blue(tintColor))
+                });
+        bg.setCornerRadius(dp(20));
+        bg.setStroke(Math.max(1, dp(1)),
+                Color.argb(96, Color.red(tintColor), Color.green(tintColor), Color.blue(tintColor)));
+        banner.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(Color.argb(46, 255, 255, 255)), bg, null));
+        banner.setOnClickListener(v -> onClick.run());
+
+        FrameLayout badge = SettingsIconView.badge(this, SettingsIconView.WARNING, tintColor,
+                dp(36), dp(8), dp(11));
+        banner.addView(badge, new LinearLayout.LayoutParams(dp(36), dp(36)));
+
+        LinearLayout copy = new LinearLayout(this);
+        copy.setOrientation(LinearLayout.VERTICAL);
+        copy.addView(text(titleText, 15f, PRIMARY, true));
+        if (subtitleText != null && !subtitleText.isEmpty()) {
+            TextView sub = text(subtitleText, 12.5f, SECONDARY, false);
+            sub.setPadding(0, dp(2), 0, 0);
+            copy.addView(sub);
+        }
+        LinearLayout.LayoutParams copyLp = new LinearLayout.LayoutParams(0, -2, 1f);
+        copyLp.setMarginStart(dp(12));
+        banner.addView(copy, copyLp);
+
+        TextView chevron = text("›", 24f, Color.argb(215, 240, 246, 255), false);
+        chevron.setGravity(Gravity.CENTER);
+        chevron.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        banner.addView(chevron, new LinearLayout.LayoutParams(dp(28), dp(36)));
+
+        LinearLayout.LayoutParams bannerLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bannerLp.topMargin = dp(12);
+        parent.addView(banner, bannerLp);
+    }
+
+    private void addHubCategoryRow(LinearLayout card, boolean withDivider, int iconKind,
+            int iconTint, String titleText, String summaryText, Runnable onClick) {
+        if (withDivider) {
+            View divider = new View(this);
+            divider.setBackgroundColor(Color.argb(28, 255, 255, 255));
+            LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1)));
+            divLp.setMarginStart(dp(68));
+            divLp.setMarginEnd(dp(16));
+            card.addView(divider, divLp);
+        }
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(16), dp(12), dp(12), dp(12));
+        row.setMinimumHeight(dp(60));
+        row.setClickable(true);
+        row.setFocusable(true);
+        row.setBackground(settingsActionBackground());
+        String translatedTitle = UiTranslations.text(this, titleText);
+        String translatedSummary = summaryText == null || summaryText.trim().isEmpty()
+                ? "" : UiTranslations.text(this, summaryText.trim());
+        row.setContentDescription(translatedSummary.isEmpty()
+                ? translatedTitle : translatedTitle + ". " + translatedSummary);
+        row.setOnClickListener(v -> onClick.run());
+
+        FrameLayout badge = SettingsIconView.badge(this, iconKind, iconTint,
+                dp(38), dp(9), dp(12));
+        row.addView(badge, new LinearLayout.LayoutParams(dp(38), dp(38)));
+
+        LinearLayout labels = new LinearLayout(this);
+        labels.setOrientation(LinearLayout.VERTICAL);
+        TextView titleView = text(titleText, 16.5f, PRIMARY, false);
+        titleView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        labels.addView(titleView);
+        if (!translatedSummary.isEmpty()) {
+            TextView summaryView = text(summaryText, 12.5f, SECONDARY, false);
+            summaryView.setMaxLines(2);
+            summaryView.setPadding(0, dp(2), dp(6), 0);
+            labels.addView(summaryView);
+        }
+        LinearLayout.LayoutParams labelsLp = new LinearLayout.LayoutParams(0, -2, 1f);
+        labelsLp.setMarginStart(dp(14));
+        row.addView(labels, labelsLp);
+
+        TextView chevron = text("›", 26f, Color.argb(190, 220, 231, 244), false);
+        chevron.setGravity(Gravity.CENTER);
+        chevron.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        row.addView(chevron, new LinearLayout.LayoutParams(dp(28), dp(40)));
+        card.addView(row, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    private void addCompactGitHubStarCard(LinearLayout parent) {
+        LinearLayout card = surface();
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(dp(16), dp(13), dp(14), dp(13));
+
+        FrameLayout badge = SettingsIconView.badge(this, SettingsIconView.STAR,
+                Color.rgb(255, 214, 102), dp(36), dp(8), dp(11));
+        card.addView(badge, new LinearLayout.LayoutParams(dp(36), dp(36)));
+
+        LinearLayout copy = new LinearLayout(this);
+        copy.setOrientation(LinearLayout.VERTICAL);
+        copy.addView(text("Enjoying Zwerk Weather?", 15.5f, PRIMARY, true));
+        TextView sub = text("Open source and ad-free on GitHub", 12.5f, SECONDARY, false);
+        sub.setPadding(0, dp(2), 0, 0);
+        copy.addView(sub);
+        LinearLayout.LayoutParams copyLp = new LinearLayout.LayoutParams(0, -2, 1f);
+        copyLp.setMarginStart(dp(12));
+        copyLp.setMarginEnd(dp(10));
+        card.addView(copy, copyLp);
+
+        TextView action = text("Star ↗", 13f, PRIMARY, true);
+        action.setGravity(Gravity.CENTER);
+        action.setPadding(dp(13), 0, dp(13), 0);
+        action.setMinHeight(dp(38));
+        action.setBackground(pillBadgeBackground(accent));
+        action.setClickable(true);
+        action.setFocusable(true);
+        action.setOnClickListener(v -> {
+            getSharedPreferences(UI_PREFS, MODE_PRIVATE).edit()
+                    .putBoolean(PREF_SUPPORT_PROMPT_HANDLED, true).apply();
+            openExternalUrl(PROJECT_GITHUB_URL);
+        });
+        card.addView(action, new LinearLayout.LayoutParams(-2, dp(38)));
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(18);
+        parent.addView(card, lp);
+    }
+
+    private android.graphics.drawable.Drawable pillBadgeBackground(int tintColor) {
+        GradientDrawable normal = new GradientDrawable();
+        normal.setColor(Color.argb(66,
+                Color.red(tintColor), Color.green(tintColor), Color.blue(tintColor)));
+        normal.setCornerRadius(dp(19));
+        normal.setStroke(Math.max(1, dp(1)), Color.argb(115,
+                Color.red(tintColor), Color.green(tintColor), Color.blue(tintColor)));
+        return new RippleDrawable(
+                ColorStateList.valueOf(Color.argb(54, 255, 255, 255)), normal, null);
+    }
+
+    private String widgetColourLabel() {
+        int index = widgetColourIndex();
+        if (index == 1) return "Blue";
+        if (index == 2) return "Dark";
+        if (index == 3) return "Custom colour";
+        return "Weather";
     }
 
     private void showHourFormatDialog() {
@@ -669,6 +1049,96 @@ final class SettingsScreen extends android.content.ContextWrapper {
                         ? UiTranslations.MAP_THEME_LIGHT_KEY : "Automatic";
     }
 
+    private String animationPerformanceLabel() {
+        String mode = new WeatherPreferences(this).animationPerformance();
+        if (WeatherPreferences.ANIM_PERF_BATTERY.equals(mode)) {
+            return UiTranslations.text(this, "Battery saver (20 FPS)");
+        }
+        if (WeatherPreferences.ANIM_PERF_BALANCED.equals(mode)) {
+            return UiTranslations.text(this, "Balanced (30 FPS)");
+        }
+        return UiTranslations.text(this, "Smooth (Full FPS)");
+    }
+
+    private void showAnimationPerformanceDialog() {
+        String mode = new WeatherPreferences(this).animationPerformance();
+        int selected = WeatherPreferences.ANIM_PERF_BATTERY.equals(mode) ? 2
+                : WeatherPreferences.ANIM_PERF_BALANCED.equals(mode) ? 1 : 0;
+        showGlassChoiceDialog("Animation performance",
+                new String[]{
+                        "Smooth (Full FPS)",
+                        "Balanced (30 FPS)",
+                        "Battery saver (20 FPS)"
+                },
+                new String[]{
+                        "Native display frame rate for all weather scenes",
+                        "Lower animation frame rate to save battery",
+                        "Reduced animation frame rate for maximum battery life"
+                },
+                selected,
+                false,
+                index -> {
+                    String next = index == 2 ? WeatherPreferences.ANIM_PERF_BATTERY
+                            : index == 1 ? WeatherPreferences.ANIM_PERF_BALANCED
+                            : WeatherPreferences.ANIM_PERF_HIGH;
+                    getSharedPreferences(UI_PREFS, MODE_PRIVATE).edit()
+                            .putString(WeatherPreferences.PREF_ANIMATION_PERFORMANCE, next)
+                            .apply();
+                    if (backdrop != null) {
+                        backdrop.setAnimationFrameIntervalMs(AnimationPace.frameIntervalMs(this));
+                    }
+                    if (activity instanceof MainActivity) {
+                        ((MainActivity) activity).applyAnimationPerformance();
+                    }
+                    if (page != null) buildUi();
+                });
+    }
+
+    private String skyRenderQualityLabel() {
+        String quality = new WeatherPreferences(this).skyRenderQuality();
+        if (WeatherPreferences.SKY_QUALITY_HIGH.equals(quality)) {
+            return UiTranslations.text(this, "Full (Native)");
+        }
+        if (WeatherPreferences.SKY_QUALITY_LOW.equals(quality)) {
+            return UiTranslations.text(this, "Performance (Quarter resolution)");
+        }
+        return UiTranslations.text(this, "Balanced (Half resolution)");
+    }
+
+    private void showSkyRenderQualityDialog() {
+        String quality = new WeatherPreferences(this).skyRenderQuality();
+        int selected = WeatherPreferences.SKY_QUALITY_HIGH.equals(quality) ? 0
+                : WeatherPreferences.SKY_QUALITY_LOW.equals(quality) ? 2 : 1;
+        showGlassChoiceDialog("Render detail",
+                new String[]{
+                        "Full (Native)",
+                        "Balanced (Half resolution)",
+                        "Performance (Quarter resolution)"
+                },
+                new String[]{
+                        "Render sky effects at full display resolution",
+                        "Half-resolution sky for smooth performance and lower power use",
+                        "Quarter-resolution sky for older devices and best battery life"
+                },
+                selected,
+                false,
+                index -> {
+                    String next = index == 0 ? WeatherPreferences.SKY_QUALITY_HIGH
+                            : index == 2 ? WeatherPreferences.SKY_QUALITY_LOW
+                            : WeatherPreferences.SKY_QUALITY_MEDIUM;
+                    getSharedPreferences(UI_PREFS, MODE_PRIVATE).edit()
+                            .putString(WeatherPreferences.PREF_SKY_RENDER_QUALITY, next)
+                            .apply();
+                    if (backdrop != null) {
+                        backdrop.setSkyRenderScale(WeatherPreferences.skyRenderScaleFor(next));
+                    }
+                    if (activity instanceof MainActivity) {
+                        ((MainActivity) activity).applyAnimationPerformance();
+                    }
+                    if (page != null) buildUi();
+                });
+    }
+
     private void showRadarMapThemeDialog() {
         String theme = new WeatherPreferences(this).radarMapTheme();
         showGlassChoiceDialog("Radar map appearance",
@@ -715,6 +1185,7 @@ final class SettingsScreen extends android.content.ContextWrapper {
             WeatherSettingsDefaults.restore(this);
             temperatureUnitChanged = true;
             displayUnitChanged = true;
+            settingsReset = true;
             dialog.dismiss();
             if (activity instanceof MainActivity) {
                 MainActivity main = (MainActivity) activity;
@@ -722,8 +1193,13 @@ final class SettingsScreen extends android.content.ContextWrapper {
                 main.applyForecastPagePreferences();
                 main.updateDailyHistory();
             }
-            if (languageChanged) getWindow().getDecorView().post(this::recreate);
-            else buildUi();
+            if (languageChanged) {
+                getWindow().getDecorView().post(this::recreate);
+            } else if (embeddedContainer == null && !activeSectionPage.isEmpty()) {
+                returnAction(ACTION_PREFERENCES_CHANGED);
+            } else {
+                buildUi();
+            }
         });
         showGlassSettingsDialog(dialog, scroller, false, false);
     }
@@ -850,57 +1326,31 @@ final class SettingsScreen extends android.content.ContextWrapper {
     }
 
     private void showWeatherSourceDialog() {
+        String current = OpenMeteoConfig.provider(this);
+        int selected = OpenMeteoConfig.OPEN_WEATHER.equals(current) ? 1
+                : OpenMeteoConfig.OPEN_METEO.equals(current) ? 2 : 0;
         showGlassChoiceDialog("Weather source",
-                new String[]{"Google Weather", "Open-Meteo"},
-                new String[]{"Uses your Google key", "No key needed"},
-                OpenMeteoConfig.isOpenMeteo(this) ? 1 : 0,
+                new String[]{"Google Weather", "OpenWeather 4.0", "Open-Meteo"},
+                new String[]{"Uses your Google key(s)", "Uses your OpenWeather One Call 4.0 key(s)", "No key needed"},
+                selected,
                 false,
                 index -> OpenMeteoConfig.setProvider(this,
-                        index == 1 ? OpenMeteoConfig.OPEN_METEO : OpenMeteoConfig.GOOGLE));
-    }
-
-    private void addApiSettingsRows() {
-        addActionRow(getString(R.string.settings_weather_source),
-                getString(OpenMeteoConfig.isOpenMeteo(this)
-                        ? R.string.settings_source_open_meteo
-                        : R.string.settings_source_google_weather),
-                this::showWeatherSourceDialog);
-        addActionRow("Rain source",
-                OpenMeteoConfig.isPrecipitationOpenMeteo(this)
-                        ? "Open-Meteo" : "Google Weather",
-                this::showPrecipitationSourceDialog);
-        if (OpenMeteoConfig.isOpenMeteo(this)
-                || OpenMeteoConfig.isPrecipitationOpenMeteo(this)) {
-            addActionRow(getString(R.string.settings_open_meteo_model),
-                    OpenMeteoConfig.modelLabel(OpenMeteoConfig.model(this)),
-                    this::showOpenMeteoModelDialog);
-            addActionRow(getString(R.string.settings_open_meteo_customer_key),
-                    OpenMeteoConfig.hasCustomerKey(this)
-                            ? getString(R.string.settings_configured)
-                            : getString(R.string.settings_optional_paid_plans),
-                    this::showOpenMeteoKeyDialog);
-        }
-        addActionRow(
-                getString(R.string.settings_google_api_key),
-                hasConfiguredApiKey()
-                        ? getString(R.string.settings_configured_tap_replace)
-                        : getString(R.string.settings_not_configured_tap_add),
-                this::showApiKeyDialog);
-        addSectionHeading("Usage");
-        addActionRow(
-                getString(R.string.settings_api_request_limits),
-                getString(R.string.settings_api_request_limits_summary),
-                () -> startActivity(new Intent(this, ApiUsageLimitsActivity.class)));
+                        index == 1 ? OpenMeteoConfig.OPEN_WEATHER
+                                : index == 2 ? OpenMeteoConfig.OPEN_METEO : OpenMeteoConfig.GOOGLE));
     }
 
     private void showPrecipitationSourceDialog() {
+        String current = OpenMeteoConfig.precipitationProvider(this);
+        int selected = OpenMeteoConfig.OPEN_WEATHER.equals(current) ? 1
+                : OpenMeteoConfig.OPEN_METEO.equals(current) ? 2 : 0;
         showGlassChoiceDialog("Rain source",
-                new String[]{"Google Weather", "Open-Meteo"},
-                new String[]{"Uses your Google key", "Default for 2h/6h precipitation"},
-                OpenMeteoConfig.isPrecipitationOpenMeteo(this) ? 1 : 0,
+                new String[]{"Google Weather", "OpenWeather 4.0", "Open-Meteo"},
+                new String[]{"Uses your Google key(s)", "1-min & 15-min precipitation (key required)", "Default for 2h/6h precipitation"},
+                selected,
                 false,
                 index -> OpenMeteoConfig.setPrecipitationProvider(this,
-                        index == 1 ? OpenMeteoConfig.OPEN_METEO : OpenMeteoConfig.GOOGLE));
+                        index == 1 ? OpenMeteoConfig.OPEN_WEATHER
+                                : index == 2 ? OpenMeteoConfig.OPEN_METEO : OpenMeteoConfig.GOOGLE));
     }
 
     private void showOpenMeteoModelDialog() {
@@ -912,97 +1362,6 @@ final class SettingsScreen extends android.content.ContextWrapper {
         showGlassChoiceDialog("Forecast model", OpenMeteoConfig.MODEL_LABELS,
                 new String[]{"Recommended"}, selected, true,
                 index -> OpenMeteoConfig.setModel(this, OpenMeteoConfig.MODEL_IDS[index]));
-    }
-
-    private void showOpenMeteoKeyDialog() {
-        final Dialog dialog = glassSettingsDialog();
-        dialog.setCanceledOnTouchOutside(false);
-        ScrollView scroller = new ScrollView(this);
-        LinearLayout panel = glassDialogPanel(scroller);
-        TextView title = text("Open-Meteo key", 22f, PRIMARY, false);
-        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        panel.addView(title);
-
-        TextView subtitle = text("Optional for paid plans", 13f, SECONDARY, false);
-        LinearLayout.LayoutParams subtitleLp = new LinearLayout.LayoutParams(-1, -2);
-        subtitleLp.topMargin = dp(4);
-        panel.addView(subtitle, subtitleLp);
-
-        EditText field = apiKeyEditText();
-        field.setHint("Customer key");
-        LinearLayout.LayoutParams fieldLp = new LinearLayout.LayoutParams(-1, dp(52));
-        fieldLp.topMargin = dp(16);
-        panel.addView(field, fieldLp);
-
-        TextView error = text("", 12f, Color.rgb(255, 207, 207), false);
-        error.setVisibility(View.GONE);
-        LinearLayout.LayoutParams errorLp = new LinearLayout.LayoutParams(-1, -2);
-        errorLp.topMargin = dp(8);
-        panel.addView(error, errorLp);
-
-        if (OpenMeteoConfig.hasCustomerKey(this)) {
-            Button remove = sceneChip("Remove saved key");
-            remove.setBackground(sceneChipBackground(false));
-            LinearLayout.LayoutParams removeLp = new LinearLayout.LayoutParams(-1, dp(46));
-            removeLp.topMargin = dp(12);
-            panel.addView(remove, removeLp);
-            remove.setOnClickListener(v -> {
-                try {
-                    OpenMeteoConfig.writeCustomerKey(this, "");
-                    openMeteoKeyChanged = true;
-                    dialog.dismiss();
-                    buildUi();
-                } catch (Exception ignored) {
-                    error.setText(UiTranslations.text(this, "Could not remove the key."));
-                    error.setVisibility(View.VISIBLE);
-                }
-            });
-        }
-
-        LinearLayout actions = new LinearLayout(this);
-        actions.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams actionsLp = new LinearLayout.LayoutParams(-1, dp(48));
-        actionsLp.topMargin = dp(16);
-        panel.addView(actions, actionsLp);
-
-        Button cancel = sceneChip(getString(R.string.settings_cancel));
-        cancel.setTextSize(14f);
-        cancel.setBackground(sceneChipBackground(false));
-        actions.addView(cancel, new LinearLayout.LayoutParams(0, dp(48), 1f));
-        cancel.setOnClickListener(v -> dialog.dismiss());
-
-        Button save = previewActionButton("Save");
-        LinearLayout.LayoutParams saveLp = new LinearLayout.LayoutParams(0, dp(48), 1f);
-        saveLp.leftMargin = dp(10);
-        actions.addView(save, saveLp);
-        save.setOnClickListener(v -> {
-            String candidate = field.getText().toString().trim();
-            if (candidate.isEmpty() || candidate.length() > 512
-                    || candidate.matches(".*\\s.*")) {
-                error.setText(UiTranslations.text(this, "Enter a valid key."));
-                error.setVisibility(View.VISIBLE);
-                return;
-            }
-            try {
-                OpenMeteoConfig.writeCustomerKey(this, candidate);
-                openMeteoKeyChanged = true;
-                dialog.dismiss();
-                buildUi();
-            } catch (Exception ignored) {
-                error.setText(UiTranslations.text(this, "Could not save the key."));
-                error.setVisibility(View.VISIBLE);
-            }
-        });
-        field.setOnEditorActionListener((view, actionId, event) -> {
-            if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE) {
-                save.performClick();
-                return true;
-            }
-            return false;
-        });
-        dialog.setOnDismissListener(ignored -> field.getText().clear());
-        showGlassSettingsDialog(dialog, scroller, false, true);
-        field.requestFocus();
     }
 
     private void showGlassChoiceDialog(String titleText, String[] labels, String[] subtitles,
@@ -1132,136 +1491,6 @@ final class SettingsScreen extends android.content.ContextWrapper {
         window.setLayout(width, height);
     }
 
-    private void showApiKeyDialog() {
-        final Dialog dialog = ownedDialog();
-        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
-        dialog.setCancelable(true);
-        dialog.setCanceledOnTouchOutside(false);
-
-        ScrollView scroller = new ScrollView(this);
-        scroller.setFillViewport(false);
-        scroller.setVerticalScrollBarEnabled(false);
-        scroller.setClipToPadding(false);
-
-        LinearLayout panel = new LinearLayout(this);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(dp(18), dp(18), dp(18), dp(16));
-        panel.setBackground(previewDialogBackground());
-        scroller.addView(panel, new ScrollView.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        TextView title = text("Google API key", 22f, PRIMARY, false);
-        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        panel.addView(title);
-
-        TextView explanation = text(
-                hasConfiguredApiKey()
-                        ? "Enter a new key to replace the saved key. The field starts empty and stays masked; the saved key is never shown."
-                        : "Enter a key to add it. It is saved only in this app's private storage on this device and is never shown after saving.",
-                13f,
-                SECONDARY,
-                false);
-        explanation.setLineSpacing(dp(2), 1f);
-        LinearLayout.LayoutParams explanationLp = new LinearLayout.LayoutParams(-1, -2);
-        explanationLp.topMargin = dp(4);
-        panel.addView(explanation, explanationLp);
-
-        LinearLayout helpLinks = new LinearLayout(this);
-        helpLinks.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams helpLinksLp = new LinearLayout.LayoutParams(-1, dp(42));
-        helpLinksLp.topMargin = dp(10);
-        panel.addView(helpLinks, helpLinksLp);
-
-        Button guide = previewActionButton("Setup guide ↗");
-        guide.setOnClickListener(v -> openExternalUrl(API_KEY_GUIDE_URL));
-        helpLinks.addView(guide, new LinearLayout.LayoutParams(0, dp(42), 1f));
-
-        Button cloud = previewActionButton("Key settings ↗");
-        cloud.setOnClickListener(v -> openExternalUrl(GOOGLE_CLOUD_CREDENTIALS_URL));
-        LinearLayout.LayoutParams cloudLp = new LinearLayout.LayoutParams(0, dp(42), 1f);
-        cloudLp.leftMargin = dp(8);
-        helpLinks.addView(cloud, cloudLp);
-
-        EditText field = apiKeyEditText();
-        LinearLayout.LayoutParams fieldLp = new LinearLayout.LayoutParams(-1, dp(52));
-        fieldLp.topMargin = dp(16);
-        panel.addView(field, fieldLp);
-
-        TextView error = text("", 12f, Color.rgb(255, 207, 207), false);
-        error.setVisibility(View.GONE);
-        LinearLayout.LayoutParams errorLp = new LinearLayout.LayoutParams(-1, -2);
-        errorLp.topMargin = dp(8);
-        panel.addView(error, errorLp);
-
-        LinearLayout actions = new LinearLayout(this);
-        actions.setOrientation(LinearLayout.HORIZONTAL);
-        actions.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams actionsLp = new LinearLayout.LayoutParams(-1, dp(48));
-        actionsLp.topMargin = dp(16);
-        panel.addView(actions, actionsLp);
-
-        Button cancel = previewActionButton("Cancel");
-        LinearLayout.LayoutParams cancelLp = new LinearLayout.LayoutParams(0, dp(48), 1f);
-        actions.addView(cancel, cancelLp);
-
-        Button save = previewActionButton("Save");
-        LinearLayout.LayoutParams saveLp = new LinearLayout.LayoutParams(0, dp(48), 1f);
-        saveLp.leftMargin = dp(10);
-        actions.addView(save, saveLp);
-
-        cancel.setOnClickListener(v -> {
-            field.getText().clear();
-            dialog.dismiss();
-        });
-        save.setOnClickListener(v -> {
-            String candidate = validatedApiKeyInput(field);
-            if (candidate.isEmpty()) {
-                showApiKeySaveFailure(error);
-                return;
-            }
-            try {
-                writeApiKeyAtomically(candidate);
-                field.getText().clear();
-                error.setVisibility(View.GONE);
-                dialog.dismiss();
-                returnAction(ACTION_API_KEY_CHANGED);
-            } catch (Exception ignored) {
-                showApiKeySaveFailure(error);
-            }
-        });
-        field.setOnEditorActionListener((view, actionId, event) -> {
-            if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE) {
-                save.performClick();
-                return true;
-            }
-            return false;
-        });
-        dialog.setOnDismissListener(ignored -> field.getText().clear());
-
-        dialog.setContentView(scroller);
-        dialog.show();
-
-        Window dialogWindow = dialog.getWindow();
-        if (dialogWindow != null) {
-            dialogWindow.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            dialogWindow.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-            WindowManager.LayoutParams attributes = dialogWindow.getAttributes();
-            attributes.dimAmount = 0.72f;
-            dialogWindow.setAttributes(attributes);
-            dialogWindow.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-            dialogWindow.setGravity(Gravity.CENTER);
-            dialogWindow.getDecorView().setPadding(0, 0, 0, 0);
-
-            int screenWidth = getResources().getDisplayMetrics().widthPixels;
-            int dialogWidth = Math.min(screenWidth - dp(28), dp(440));
-            dialogWindow.setLayout(
-                    Math.max(1, dialogWidth),
-                    ViewGroup.LayoutParams.WRAP_CONTENT);
-        }
-        field.requestFocus();
-    }
-
     private EditText apiKeyEditText() {
         EditText field = new EditText(this);
         field.setHint(UiTranslations.text(this, "API key"));
@@ -1323,24 +1552,265 @@ final class SettingsScreen extends android.content.ContextWrapper {
     }
 
     private void openExternalUrl(String address) {
+        if (!UpdateChecker.isSafeWebUrl(address, false)) {
+            Toast.makeText(this, UiTranslations.text(this,
+                    "No browser is available to open this link."), Toast.LENGTH_SHORT).show();
+            return;
+        }
         try {
-            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(address)));
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(address.trim())));
         } catch (Exception ignored) {
             Toast.makeText(this, UiTranslations.text(this,
                     "No browser is available to open this link."), Toast.LENGTH_SHORT).show();
         }
     }
 
-    private boolean hasConfiguredApiKey() {
-        return !ApiKeyStore.read(this, API_KEY_FILE).isEmpty();
+    private String keyPoolSummary(ApiKeyPool.Provider provider, String emptySummary) {
+        java.util.List<ApiKeyPool.KeyEntry> entries = ApiKeyPool.list(this, provider);
+        if (entries.isEmpty()) return emptySummary;
+        ApiKeyPool.KeyEntry active = ApiKeyPool.activeKey(this, provider);
+        String activeText = active == null ? entries.get(0).label
+                : active.label + " (" + active.maskedTail() + ")";
+        if (entries.size() == 1) {
+            return "1 key saved · " + activeText;
+        }
+        return entries.size() + " keys saved · Active: " + activeText;
     }
 
-    private void writeApiKeyAtomically(String value) throws Exception {
-        ApiKeyStore.write(this, API_KEY_FILE, value);
-        if (value != null && !value.trim().isEmpty()
-                && ApiKeyStore.read(this, API_KEY_FILE).isEmpty()) {
-            throw new IOException("Could not prepare private credential file");
+    private String keyStatusText(ApiKeyPool.Provider provider, ApiKeyPool.KeyEntry entry, boolean isActive) {
+        if (provider == ApiKeyPool.Provider.GOOGLE) {
+            boolean cooling = GoogleWeatherQuota.isServerCoolingDown(this, entry.value);
+            boolean hasCap = ApiRequestBudgetManager.hasCapacityForKey(
+                    this, ApiRequestBudgetManager.Category.WEATHER, entry.value);
+            ApiRequestBudgetManager.Usage usage = ApiRequestBudgetManager.usageForKey(
+                    this, ApiRequestBudgetManager.Category.WEATHER, entry.value);
+            String state = cooling ? "Cooling down" : (!hasCap ? "Limit reached" : (isActive ? "Active" : "Standby"));
+            return state + " · " + entry.maskedTail() + " · "
+                    + String.format(Locale.getDefault(), "%,d today", usage.today);
         }
+        if (provider == ApiKeyPool.Provider.OPEN_WEATHER) {
+            boolean cooling = GoogleWeatherQuota.isServerCoolingDownAnyProvider(this, "owm", entry.value);
+            boolean hasCap = OpenWeatherRequestBudgetManager.hasCapacityForKey(this, entry.value);
+            OpenWeatherRequestBudgetManager.Usage usage =
+                    OpenWeatherRequestBudgetManager.usageForKey(this, entry.value);
+            String state = cooling ? "Cooling down" : (!hasCap ? "Limit reached" : (isActive ? "Active" : "Standby"));
+            return state + " · " + entry.maskedTail() + " · "
+                    + String.format(Locale.getDefault(), "%,d today", usage.today);
+        }
+        boolean cooling = GoogleWeatherQuota.isServerCoolingDownAnyProvider(this, "om", entry.value);
+        boolean hasCap = OpenMeteoRequestBudgetManager.hasCapacityForKey(this, entry.value);
+        OpenMeteoRequestBudgetManager.Usage usage =
+                OpenMeteoRequestBudgetManager.usageForKey(this, entry.value);
+        String state = cooling ? "Cooling down" : (!hasCap ? "Limit reached" : (isActive ? "Active" : "Standby"));
+        return state + " · " + entry.maskedTail() + " · "
+                + String.format(Locale.getDefault(), "%,d today", usage.today);
+    }
+
+    private void markProviderKeyChanged(ApiKeyPool.Provider provider) {
+        if (provider == ApiKeyPool.Provider.GOOGLE) apiKeyChanged = true;
+        else if (provider == ApiKeyPool.Provider.OPEN_WEATHER) openWeatherKeyChanged = true;
+        else openMeteoKeyChanged = true;
+    }
+
+    private void showApiKeyPoolDialog(ApiKeyPool.Provider provider) {
+        final Dialog dialog = glassSettingsDialog();
+        dialog.setCanceledOnTouchOutside(false);
+
+        ScrollView scroller = new ScrollView(this);
+        LinearLayout panel = glassDialogPanel(scroller);
+
+        String titleText = provider == ApiKeyPool.Provider.GOOGLE ? "Google API keys"
+                : provider == ApiKeyPool.Provider.OPEN_WEATHER ? "OpenWeather 4.0 API keys"
+                : "Open-Meteo customer keys";
+        TextView title = text(titleText, 22f, PRIMARY, false);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        panel.addView(title);
+
+        TextView explanation = text(
+                "Saved keys stay encrypted on this device and are never shown in full. "
+                        + "When the active key hits its usage limit or returns a quota error, Zwerk Weather switches automatically to the next key.",
+                12.5f, SECONDARY, false);
+        explanation.setLineSpacing(dp(2), 1f);
+        LinearLayout.LayoutParams explanationLp = new LinearLayout.LayoutParams(-1, -2);
+        explanationLp.topMargin = dp(4);
+        panel.addView(explanation, explanationLp);
+
+        if (provider == ApiKeyPool.Provider.GOOGLE) {
+            LinearLayout helpLinks = new LinearLayout(this);
+            helpLinks.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams helpLinksLp = new LinearLayout.LayoutParams(-1, dp(42));
+            helpLinksLp.topMargin = dp(10);
+            panel.addView(helpLinks, helpLinksLp);
+
+            Button guide = previewActionButton("Setup guide ↗");
+            guide.setOnClickListener(v -> openExternalUrl(API_KEY_GUIDE_URL));
+            helpLinks.addView(guide, new LinearLayout.LayoutParams(0, dp(42), 1f));
+
+            Button cloud = previewActionButton("Key settings ↗");
+            cloud.setOnClickListener(v -> openExternalUrl(GOOGLE_CLOUD_CREDENTIALS_URL));
+            LinearLayout.LayoutParams cloudLp = new LinearLayout.LayoutParams(0, dp(42), 1f);
+            cloudLp.leftMargin = dp(8);
+            helpLinks.addView(cloud, cloudLp);
+        } else if (provider == ApiKeyPool.Provider.OPEN_WEATHER) {
+            Button keysLink = previewActionButton("OpenWeather API keys ↗");
+            keysLink.setOnClickListener(v -> openExternalUrl(OPENWEATHER_API_KEYS_URL));
+            LinearLayout.LayoutParams linkLp = new LinearLayout.LayoutParams(-1, dp(42));
+            linkLp.topMargin = dp(10);
+            panel.addView(keysLink, linkLp);
+        }
+
+        LinearLayout listHost = new LinearLayout(this);
+        listHost.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams listHostLp = new LinearLayout.LayoutParams(-1, -2);
+        listHostLp.topMargin = dp(12);
+        panel.addView(listHost, listHostLp);
+
+        TextView addHeading = text("ADD NEW KEY", 11.5f, accent, true);
+        LinearLayout.LayoutParams addHeadingLp = new LinearLayout.LayoutParams(-1, -2);
+        addHeadingLp.topMargin = dp(14);
+        panel.addView(addHeading, addHeadingLp);
+
+        EditText labelField = new EditText(this);
+        labelField.setHint(UiTranslations.text(this, "Label (optional, e.g. Backup)"));
+        labelField.setTextColor(PRIMARY);
+        labelField.setHintTextColor(Color.argb(145, 220, 231, 244));
+        labelField.setTextSize(15f);
+        labelField.setSingleLine(true);
+        labelField.setPadding(dp(14), 0, dp(14), 0);
+        labelField.setBackground(apiKeyFieldBackground());
+        LinearLayout.LayoutParams labelFieldLp = new LinearLayout.LayoutParams(-1, dp(46));
+        labelFieldLp.topMargin = dp(6);
+        panel.addView(labelField, labelFieldLp);
+
+        EditText keyField = apiKeyEditText();
+        LinearLayout.LayoutParams keyFieldLp = new LinearLayout.LayoutParams(-1, dp(52));
+        keyFieldLp.topMargin = dp(8);
+        panel.addView(keyField, keyFieldLp);
+
+        TextView error = text("", 12f, Color.rgb(255, 207, 207), false);
+        error.setVisibility(View.GONE);
+        LinearLayout.LayoutParams errorLp = new LinearLayout.LayoutParams(-1, -2);
+        errorLp.topMargin = dp(8);
+        panel.addView(error, errorLp);
+
+        Runnable[] rebuildList = new Runnable[1];
+        rebuildList[0] = () -> {
+            listHost.removeAllViews();
+            java.util.List<ApiKeyPool.KeyEntry> entries = ApiKeyPool.list(this, provider);
+            ApiKeyPool.KeyEntry active = ApiKeyPool.activeKey(this, provider);
+            if (entries.isEmpty()) {
+                TextView empty = text("No keys saved yet.", 13f, SECONDARY, false);
+                empty.setPadding(dp(4), dp(4), dp(4), dp(4));
+                listHost.addView(empty);
+                return;
+            }
+            for (int i = 0; i < entries.size(); i++) {
+                ApiKeyPool.KeyEntry entry = entries.get(i);
+                boolean isActive = active != null && entry.id.equals(active.id);
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(dp(12), dp(10), dp(10), dp(10));
+                row.setBackground(sceneChipBackground(isActive));
+
+                LinearLayout info = new LinearLayout(this);
+                info.setOrientation(LinearLayout.VERTICAL);
+                info.addView(text(entry.label, 15f, PRIMARY, isActive));
+                TextView sub = text(keyStatusText(provider, entry, isActive), 12f, SECONDARY, false);
+                sub.setPadding(0, dp(2), 0, 0);
+                info.addView(sub);
+                row.addView(info, new LinearLayout.LayoutParams(0, -2, 1f));
+
+                if (!isActive) {
+                    Button useBtn = previewActionButton("Use");
+                    useBtn.setTextSize(12.5f);
+                    useBtn.setPadding(dp(10), 0, dp(10), 0);
+                    useBtn.setOnClickListener(v -> {
+                        ApiKeyPool.setActiveKey(this, provider, entry.id);
+                        markProviderKeyChanged(provider);
+                        rebuildList[0].run();
+                    });
+                    LinearLayout.LayoutParams useLp = new LinearLayout.LayoutParams(-2, dp(36));
+                    useLp.setMarginStart(dp(6));
+                    row.addView(useBtn, useLp);
+                }
+
+                Button removeBtn = sceneChip("Remove");
+                removeBtn.setTextSize(12f);
+                removeBtn.setPadding(dp(10), 0, dp(10), 0);
+                removeBtn.setBackground(sceneChipBackground(false));
+                removeBtn.setOnClickListener(v -> {
+                    try {
+                        ApiKeyPool.removeKey(this, provider, entry.id);
+                        markProviderKeyChanged(provider);
+                        rebuildList[0].run();
+                    } catch (Exception ignored) {
+                        error.setText(UiTranslations.text(this, "Could not remove the key."));
+                        error.setVisibility(View.VISIBLE);
+                    }
+                });
+                LinearLayout.LayoutParams remLp = new LinearLayout.LayoutParams(-2, dp(36));
+                remLp.setMarginStart(dp(6));
+                row.addView(removeBtn, remLp);
+
+                LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(-1, -2);
+                if (i > 0) rowLp.topMargin = dp(8);
+                listHost.addView(row, rowLp);
+            }
+        };
+        rebuildList[0].run();
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams actionsLp = new LinearLayout.LayoutParams(-1, dp(48));
+        actionsLp.topMargin = dp(14);
+        panel.addView(actions, actionsLp);
+
+        Button done = sceneChip("Done");
+        done.setTextSize(14f);
+        done.setBackground(sceneChipBackground(false));
+        actions.addView(done, new LinearLayout.LayoutParams(0, dp(48), 1f));
+        done.setOnClickListener(v -> {
+            keyField.getText().clear();
+            dialog.dismiss();
+            buildUi();
+        });
+
+        Button add = previewActionButton("Add key");
+        LinearLayout.LayoutParams addLp = new LinearLayout.LayoutParams(0, dp(48), 1f);
+        addLp.leftMargin = dp(10);
+        actions.addView(add, addLp);
+        add.setOnClickListener(v -> {
+            String candidate = validatedApiKeyInput(keyField);
+            if (candidate.isEmpty()) {
+                showApiKeySaveFailure(error);
+                return;
+            }
+            try {
+                String label = labelField.getText() == null ? "" : labelField.getText().toString().trim();
+                ApiKeyPool.addKey(this, provider, label, candidate);
+                keyField.getText().clear();
+                labelField.getText().clear();
+                error.setVisibility(View.GONE);
+                markProviderKeyChanged(provider);
+                rebuildList[0].run();
+            } catch (Exception ignored) {
+                showApiKeySaveFailure(error);
+            }
+        });
+        keyField.setOnEditorActionListener((view, actionId, event) -> {
+            if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE) {
+                add.performClick();
+                return true;
+            }
+            return false;
+        });
+        dialog.setOnDismissListener(ignored -> keyField.getText().clear());
+        showGlassSettingsDialog(dialog, scroller, false, true);
+    }
+
+    private boolean hasConfiguredApiKey() {
+        return ApiKeyPool.hasKeys(this, ApiKeyPool.Provider.GOOGLE);
     }
 
     private void showScenePreview() {
@@ -1369,9 +1839,10 @@ final class SettingsScreen extends android.content.ContextWrapper {
         boolean animate = getSharedPreferences(UI_PREFS, MODE_PRIVATE)
                 .getBoolean(PREF_ANIMATIONS, true);
 
-        ScenePreviewView preview = new ScenePreviewView(this);
+        SkySceneView preview = new SkySceneView(this, SkySceneView.Style.PREVIEW,
+                SkySceneView.sceneForKey("day", true), true, Color.rgb(29, 63, 103));
         preview.setAnimationRunning(animate);
-        preview.setScene("day", "Clear day");
+        preview.setContentDescription("Previewing Clear day weather scene");
         LinearLayout.LayoutParams previewLp = new LinearLayout.LayoutParams(-1, dp(184));
         previewLp.topMargin = dp(14);
         panel.addView(preview, previewLp);
@@ -1415,7 +1886,9 @@ final class SettingsScreen extends android.content.ContextWrapper {
                 row.addView(chip, chipLp);
 
                 chip.setOnClickListener(v -> {
-                    preview.setScene(sceneKeys[index], sceneLabels[index]);
+                    String key = sceneKeys[index];
+                    preview.setScene(SkySceneView.sceneForKey(key, !"night".equals(key)));
+                    preview.setContentDescription("Previewing " + sceneLabels[index] + " weather scene");
                     selectedLabel.setText(UiTranslations.text(this, sceneLabels[index]));
                     for (int i = 0; i < sceneButtons.length; i++) {
                         updateSceneChip(sceneButtons[i], sceneLabels[i], i == index);
@@ -1546,153 +2019,6 @@ final class SettingsScreen extends android.content.ContextWrapper {
         return button;
     }
 
-    private static SceneSpec settingsScene(String key, boolean daytime) {
-        String effect = "day".equals(key) || "night".equals(key) ? "none" : key;
-        return new SceneSpec("night".equals(key) ? "night" : "day", effect, daytime, key);
-    }
-
-    private final class ScenePreviewView extends View {
-        private final WeatherAtmosphereRenderer atmosphere = new WeatherAtmosphereRenderer(
-                getResources().getDisplayMetrics().density);
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Rect sourceRect = new Rect();
-        private final RectF destinationRect = new RectF();
-        private final Path clipPath = new Path();
-        private final Path fogPath = new Path();
-        private final float[] particleX = new float[66];
-        private final float[] particleY = new float[66];
-        private final float[] particleSpeed = new float[66];
-        private final float[] particleSize = new float[66];
-        private Shader[] fogBankShaders = new Shader[4];
-
-        private String scene = "day";
-        private SceneSpec previewSpec = settingsScene(scene, true);
-        private boolean animationRunning = true;
-        private long frozenTime = SystemClock.uptimeMillis();
-        private long thunderStarted = frozenTime;
-        private Shader fogWashShader;
-
-        ScenePreviewView(Context context) {
-            super(context);
-            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
-            SkyAssetCache.initParticles(particleX, particleY, particleSpeed, particleSize);
-            atmosphere.setOnTexturesReady(this::postInvalidate);
-        }
-
-        void setScene(String nextScene, String label) {
-            String oldScene = scene;
-            scene = nextScene == null ? "day" : nextScene;
-            if (!scene.equals(oldScene)) previewSpec = settingsScene(scene, !"night".equals(scene));
-            if ("thunder".equals(scene) && !"thunder".equals(oldScene)) {
-                thunderStarted = visualNow();
-            }
-            setContentDescription("Previewing " + label + " weather scene");
-            invalidate();
-            if (animationRunning && hasAnimatedOverlay()) {
-                postInvalidateOnAnimation();
-            }
-        }
-
-        void setAnimationRunning(boolean running) {
-            running = running && ValueAnimator.areAnimatorsEnabled();
-            if (animationRunning == running) {
-                if (running && hasAnimatedOverlay()) postInvalidateOnAnimation();
-                return;
-            }
-            animationRunning = running;
-            if (!running) frozenTime = SystemClock.uptimeMillis();
-            if (running && hasAnimatedOverlay()) {
-                postInvalidateOnAnimation();
-            } else {
-                invalidate();
-            }
-        }
-
-        @Override
-        protected void onDetachedFromWindow() {
-            animationRunning = false;
-            super.onDetachedFromWindow();
-        }
-
-        private boolean hasAnimatedOverlay() {
-            return true;
-        }
-
-        private long visualNow() {
-            return animationRunning ? SystemClock.uptimeMillis() : frozenTime;
-        }
-
-        @Override
-        protected void onSizeChanged(int w, int h, int oldw, int oldh) {
-            super.onSizeChanged(w, h, oldw, oldh);
-            if (w <= 0 || h <= 0) return;
-            atmosphere.onSizeChanged(w, h);
-            fogWashShader = SkyAssetCache.buildFogWashShader(h);
-            fogBankShaders = SkyAssetCache.buildFogBankShaders(h);
-        }
-
-        @Override
-        protected void onDraw(Canvas canvas) {
-            super.onDraw(canvas);
-            float w = getWidth();
-            float h = getHeight();
-            if (w <= 0 || h <= 0) return;
-
-            destinationRect.set(0, 0, w, h);
-            clipPath.reset();
-            clipPath.addRoundRect(
-                    destinationRect,
-                    dp(22),
-                    dp(22),
-                    Path.Direction.CW);
-            int save = canvas.save();
-            canvas.clipPath(clipPath);
-
-            long now = visualNow();
-            String base = "night".equals(scene) ? "night"
-                    : ("rain".equals(scene) || "thunder".equals(scene) || "fog".equals(scene))
-                            ? "rain"
-                    : "snow".equals(scene) ? "snow" : "day";
-            Bitmap sky = SkyAssetCache.get(getContext(), base, 2);
-            if (sky != null) {
-                SkyAssetCache.drawCover(canvas, sky, w, h, 255, now, false,
-                        sourceRect, destinationRect, paint);
-            } else {
-                canvas.drawColor(Color.rgb(29, 63, 103));
-            }
-
-            paint.setShader(null);
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor("night".equals(scene)
-                    ? Color.argb(42, 0, 7, 20)
-                    : Color.argb(22, 0, 26, 70));
-            canvas.drawRect(0, 0, w, h, paint);
-
-            atmosphere.drawAmbient(canvas, w, h, now, previewSpec);
-            if ("thunder".equals(scene)) {
-                atmosphere.drawRain(canvas, w, h, now, previewSpec);
-                if (animationRunning) {
-                    atmosphere.drawLightning(canvas, w, h, now, thunderStarted);
-                }
-            } else if ("rain".equals(scene)) {
-                atmosphere.drawRain(canvas, w, h, now, previewSpec);
-            } else if ("snow".equals(scene)) {
-                SkyAssetCache.drawSnow(canvas, w, h, now,
-                        getResources().getDisplayMetrics().density,
-                        particleX, particleY, particleSpeed, particleSize, paint);
-            } else if ("fog".equals(scene)) {
-                SkyAssetCache.drawFog(canvas, w, h, now, fogBankShaders, fogWashShader,
-                        fogPath, paint);
-            }
-
-            canvas.restoreToCount(save);
-            if (animationRunning && hasAnimatedOverlay()) {
-                postInvalidateDelayed("rain".equals(scene) || "thunder".equals(scene)
-                        || "snow".equals(scene) ? 33L : 55L);
-            }
-        }
-    }
-
     private final class SettingsBackButton extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path path = new Path();
@@ -1731,157 +2057,6 @@ final class SettingsScreen extends android.content.ContextWrapper {
         }
     }
 
-    private final class SettingsBackdropView extends View {
-        private final WeatherAtmosphereRenderer atmosphere = new WeatherAtmosphereRenderer(
-                getResources().getDisplayMetrics().density);
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Rect source = new Rect();
-        private final RectF destination = new RectF();
-        private final Path path = new Path();
-        private final float[] particleX = new float[78];
-        private final float[] particleY = new float[78];
-        private final float[] particleSpeed = new float[78];
-        private final float[] particleSize = new float[78];
-        private Shader[] fogBankShaders = new Shader[4];
-        private Shader fogWashShader;
-        private Shader backdropShade;
-        private boolean animationRunning = true;
-        private long frozenTime = SystemClock.uptimeMillis();
-        private long thunderStarted = frozenTime;
-        private final String sceneKey;
-        private final SceneSpec backdropSpec;
-
-        SettingsBackdropView(Context context, String sceneKey, boolean sceneDaytime) {
-            super(context);
-            this.sceneKey = sceneKey == null ? "day" : sceneKey;
-            backdropSpec = settingsScene(this.sceneKey, sceneDaytime);
-            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            SkyAssetCache.initParticles(particleX, particleY, particleSpeed, particleSize);
-            atmosphere.setOnTexturesReady(this::postInvalidate);
-        }
-
-        void setAnimationRunning(boolean running) {
-            running = running && ValueAnimator.areAnimatorsEnabled();
-            if (animationRunning == running) {
-                if (running && isAnimatedScene()) postInvalidateOnAnimation();
-                return;
-            }
-            animationRunning = running;
-            if (!running) {
-                frozenTime = SystemClock.uptimeMillis();
-                invalidate();
-            } else {
-                thunderStarted = SystemClock.uptimeMillis();
-                if (isAnimatedScene()) postInvalidateOnAnimation();
-            }
-        }
-
-        @Override
-        protected void onDetachedFromWindow() {
-            animationRunning = false;
-            super.onDetachedFromWindow();
-        }
-
-        private boolean isAnimatedScene() {
-            return true;
-        }
-
-        private long visualNow() {
-            return animationRunning ? SystemClock.uptimeMillis() : frozenTime;
-        }
-
-        @Override
-        protected void onSizeChanged(int w, int h, int oldw, int oldh) {
-            super.onSizeChanged(w, h, oldw, oldh);
-            if (w <= 0 || h <= 0) return;
-            atmosphere.onSizeChanged(w, h);
-            fogBankShaders = SkyAssetCache.buildFogBankShaders(h);
-            fogWashShader = SkyAssetCache.buildFogWashShader(h);
-            backdropShade = new LinearGradient(0, 0, 0, h,
-                    new int[]{Color.argb(34, 0, 24, 65), Color.argb(50, 3, 20, 48),
-                            Color.argb(88, 3, 10, 24)},
-                    new float[]{0f, 0.52f, 1f}, Shader.TileMode.CLAMP);
-        }
-
-        @Override
-        protected void onDraw(Canvas canvas) {
-            super.onDraw(canvas);
-            float w = getWidth();
-            float h = getHeight();
-            if (w <= 0 || h <= 0) return;
-
-            long now = visualNow();
-            String base;
-            if ("night".equals(sceneKey)) {
-                base = "night";
-            } else if ("snow".equals(sceneKey)) {
-                base = "snow";
-            } else if ("rain".equals(sceneKey)
-                    || "thunder".equals(sceneKey)
-                    || "fog".equals(sceneKey)) {
-                base = backdropSpec.daytime ? "rain" : "night";
-            } else {
-                base = "day";
-            }
-
-            Bitmap sky = SkyAssetCache.get(getContext(), base, 1);
-            if (sky != null) {
-                SkyAssetCache.drawCover(canvas, sky, w, h, 255, now, false,
-                        source, destination, paint);
-            } else {
-                canvas.drawColor(scrimBase);
-            }
-
-            paint.setShader(backdropShade);
-            paint.setStyle(Paint.Style.FILL);
-            canvas.drawRect(0, 0, w, h, paint);
-            paint.setShader(null);
-
-            atmosphere.drawAmbient(canvas, w, h, now, backdropSpec);
-            if ("thunder".equals(sceneKey)) {
-                atmosphere.drawRain(canvas, w, h, now, backdropSpec);
-                if (animationRunning) {
-                    atmosphere.drawLightning(canvas, w, h, now, thunderStarted);
-                }
-            } else if ("rain".equals(sceneKey)) {
-                atmosphere.drawRain(canvas, w, h, now, backdropSpec);
-            } else if ("snow".equals(sceneKey)) {
-                SkyAssetCache.drawSnow(canvas, w, h, now,
-                        getResources().getDisplayMetrics().density,
-                        particleX, particleY, particleSpeed, particleSize, paint);
-            } else if ("fog".equals(sceneKey)) {
-                SkyAssetCache.drawFog(canvas, w, h, now, fogBankShaders, fogWashShader,
-                        path, paint);
-            }
-
-            if (animationRunning && isAnimatedScene()) {
-                postInvalidateDelayed("rain".equals(sceneKey) || "thunder".equals(sceneKey)
-                        || "snow".equals(sceneKey) ? 33L : 55L);
-            }
-        }
-    }
-
-    private void addSectionHeading(String value) {
-        LinearLayout section = new LinearLayout(this);
-        section.setOrientation(LinearLayout.VERTICAL);
-        section.setPadding(0, dp(4), 0, dp(6));
-        section.setBackground(sectionBackground());
-        section.setElevation(dp(1.5f));
-        section.setClipToOutline(true);
-
-        TextView heading = text(value, 13f, SECONDARY, true);
-        heading.setPadding(dp(18), dp(10), dp(18), dp(6));
-        section.addView(heading, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        LinearLayout.LayoutParams sectionLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        sectionLp.topMargin = dp(page.getChildCount() <= 1 ? 8 : 12);
-        page.addView(section, sectionLp);
-        activeSection = section;
-        activeSectionRows = 0;
-    }
-
     private void addActionRow(String title, String subtitle, Runnable action) {
         LinearLayout row = settingsRow();
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -1915,48 +2090,6 @@ final class SettingsScreen extends android.content.ContextWrapper {
         chevron.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         row.addView(chevron, new LinearLayout.LayoutParams(dp(34), dp(48)));
         addSettingsSectionRow(row);
-    }
-
-    private void addGitHubStarCard() {
-        LinearLayout card = surface();
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(18), dp(15), dp(18), dp(14));
-
-        TextView title = text("Enjoying Zwerk Weather?", 17f, PRIMARY, true);
-        card.addView(title);
-
-        TextView description = text(
-                "Zwerk Weather is ad-free and open source. A GitHub star helps more people discover the project.",
-                13f, SECONDARY, false);
-        description.setLineSpacing(dp(2), 1f);
-        LinearLayout.LayoutParams descriptionLp = new LinearLayout.LayoutParams(-1, -2);
-        descriptionLp.topMargin = dp(5);
-        card.addView(description, descriptionLp);
-
-        TextView action = text("Star on GitHub ↗", 14f, PRIMARY, true);
-        action.setGravity(Gravity.CENTER);
-        action.setPadding(dp(14), 0, dp(14), 0);
-        action.setMinHeight(dp(44));
-        action.setBackground(tileBackground(dp(12)));
-        action.setClickable(true);
-        action.setFocusable(true);
-        action.setOnClickListener(v -> {
-            getSharedPreferences(UI_PREFS, MODE_PRIVATE).edit()
-                    .putBoolean(PREF_SUPPORT_PROMPT_HANDLED, true).apply();
-            try {
-                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(PROJECT_GITHUB_URL)));
-            } catch (Exception ignored) {
-                Toast.makeText(this, UiTranslations.text(this,
-                        "No browser is available to open this link."), Toast.LENGTH_SHORT).show();
-            }
-        });
-        LinearLayout.LayoutParams actionLp = new LinearLayout.LayoutParams(-2, dp(44));
-        actionLp.topMargin = dp(11);
-        card.addView(action, actionLp);
-
-        LinearLayout.LayoutParams lp = surfaceParams();
-        lp.topMargin = dp(14);
-        page.addView(card, lp);
     }
 
     private void addSwitchRow(
@@ -2011,16 +2144,7 @@ final class SettingsScreen extends android.content.ContextWrapper {
                     && activity instanceof MainActivity) {
                 ((MainActivity) activity).updateDailyHistory();
             }
-            if (WeatherPreferences.PREF_COMBINED_FORECAST.equals(preferenceKey)) {
-                if (activity instanceof MainActivity) {
-                    ((MainActivity) activity).applyForecastPagePreferences();
-                }
-                ScrollView oldScroll = containingScroll();
-                int scrollY = oldScroll == null ? 0 : oldScroll.getScrollY();
-                buildUi();
-                ScrollView newScroll = containingScroll();
-                if (newScroll != null) newScroll.post(() -> newScroll.scrollTo(0, scrollY));
-            } else if ((PREF_PRECIPITATION_PAGE.equals(preferenceKey)
+            if ((PREF_PRECIPITATION_PAGE.equals(preferenceKey)
                     || PREF_RADAR_PAGE.equals(preferenceKey))
                     && activity instanceof MainActivity) {
                 ((MainActivity) activity).applyForecastPagePreferences();
@@ -2068,10 +2192,13 @@ final class SettingsScreen extends android.content.ContextWrapper {
 
     private void addUnitRows(LinearLayout parent) {
         addTemperatureUnitRow(parent);
+        WeatherPreferences preferences = new WeatherPreferences(this);
+        boolean fahrenheit = TEMP_FAHRENHEIT.equals(preferences.temperatureUnit());
         addChoiceUnitRow(parent,
                 getString(R.string.settings_wind_speed), "", PREF_WIND_UNIT,
                 new String[]{WIND_KMH, WIND_MPH, WIND_MS, WIND_KNOTS},
-                new String[]{"km/h", "mph", "m/s", getString(R.string.settings_knots)}, WIND_KMH);
+                new String[]{"km/h", "mph", "m/s", getString(R.string.settings_knots)},
+                preferences.windUnit(fahrenheit));
         addChoiceUnitRow(parent,
                 getString(R.string.settings_air_pressure), "", PREF_PRESSURE_UNIT,
                 new String[]{PRESSURE_HPA, PRESSURE_INHG, PRESSURE_MMHG},
@@ -2079,8 +2206,7 @@ final class SettingsScreen extends android.content.ContextWrapper {
         addChoiceUnitRow(parent,
                 getString(R.string.settings_visibility), "", PREF_VISIBILITY_UNIT,
                 new String[]{VISIBILITY_KM, VISIBILITY_MI},
-                new String[]{"km", "mi"}, VISIBILITY_KM);
-        boolean fahrenheit = TEMP_FAHRENHEIT.equals(new WeatherPreferences(this).temperatureUnit());
+                new String[]{"km", "mi"}, preferences.visibilityUnit(fahrenheit));
         addChoiceUnitRow(parent,
                 "Precipitation", "", WeatherPreferences.PREF_PRECIPITATION_UNIT,
                 new String[]{WeatherPreferences.PRECIP_MM, WeatherPreferences.PRECIP_IN},
@@ -2197,6 +2323,13 @@ final class SettingsScreen extends android.content.ContextWrapper {
             temperatureUnitChanged = true;
         }
         updateChoiceOptions(options, values, labels, next, getString(R.string.settings_temperature_unit).toLowerCase(Locale.getDefault()));
+        if (!next.equals(current) && SECTION_UNITS.equals(activeSectionPage)) {
+            ScrollView oldScroll = containingScroll();
+            int scrollY = oldScroll == null ? 0 : oldScroll.getScrollY();
+            buildUi();
+            ScrollView newScroll = containingScroll();
+            if (newScroll != null) newScroll.post(() -> newScroll.scrollTo(0, scrollY));
+        }
     }
 
     private void selectDisplayUnit(
@@ -2425,6 +2558,7 @@ final class SettingsScreen extends android.content.ContextWrapper {
 
     private Intent createResult(String action) {
         Intent result = new Intent().putExtra(EXTRA_ACTION, action);
+        if (settingsReset) result.putExtra("extra_settings_reset", true);
         if (temperatureUnitChanged) result.putExtra(EXTRA_UNIT_CHANGED, true);
         if (displayUnitChanged) result.putExtra(EXTRA_DISPLAY_UNIT_CHANGED, true);
         if (airQualityPreferenceChanged()) result.putExtra(EXTRA_AIR_QUALITY_CHANGED, true);
@@ -2432,7 +2566,7 @@ final class SettingsScreen extends android.content.ContextWrapper {
         if (severeAlertsPreferenceChanged()) result.putExtra(EXTRA_SEVERE_ALERTS_CHANGED, true);
         if (weatherDetailsPreferenceChanged()) result.putExtra(EXTRA_WEATHER_DETAILS_CHANGED, true);
         if (forecastPagesPreferenceChanged()) result.putExtra(EXTRA_FORECAST_PAGES_CHANGED, true);
-        if (providerPreferenceChanged() || openMeteoKeyChanged) {
+        if (providerPreferenceChanged() || openMeteoKeyChanged || openWeatherKeyChanged) {
             result.putExtra(EXTRA_PROVIDER_CHANGED, true);
         }
         if (precipitationProviderPreferenceChanged()) {
@@ -2458,6 +2592,7 @@ final class SettingsScreen extends android.content.ContextWrapper {
 
     Intent takeChanges() {
         String action = apiKeyChanged ? ACTION_API_KEY_CHANGED
+                : openWeatherKeyChanged ? ACTION_OPEN_WEATHER_KEY_CHANGED
                 : openMeteoKeyChanged ? ACTION_OPEN_METEO_KEY_CHANGED
                 : ACTION_PREFERENCES_CHANGED;
         Intent changes = createResult(action);
@@ -2473,15 +2608,20 @@ final class SettingsScreen extends android.content.ContextWrapper {
         initialAirQualityEnabled = prefs.getBoolean(PREF_AIR_QUALITY, true);
         initialPollenEnabled = prefs.getBoolean(PREF_POLLEN, true);
         initialSevereAlertsEnabled = prefs.getBoolean(PREF_SEVERE_ALERTS, false);
-        initialPrecipitationPageEnabled = prefs.getBoolean(PREF_PRECIPITATION_PAGE, true);
+        initialPrecipitationPageEnabled = prefs.getBoolean(PREF_PRECIPITATION_PAGE, WeatherPreferences.DEFAULT_PRECIPITATION_PAGE);
         initialRadarPageEnabled = prefs.getBoolean(PREF_RADAR_PAGE, true);
-        initialCombinedForecastEnabled = prefs.getBoolean(
-                WeatherPreferences.PREF_COMBINED_FORECAST, false);
+        initialAnimationsEnabled = prefs.getBoolean(PREF_ANIMATIONS, true);
+        initialAnimationPerformance = new WeatherPreferences(this).animationPerformance();
+        initialSkyRenderQuality = new WeatherPreferences(this).skyRenderQuality();
+        initialShowYesterday = prefs.getBoolean(WeatherPreferences.PREF_SHOW_YESTERDAY, false);
+        initialRadarTheme = new WeatherPreferences(this).radarMapTheme();
         initialWeatherDetailsSignature = weatherDetailsSignature(prefs);
         temperatureUnitChanged = false;
         displayUnitChanged = false;
         apiKeyChanged = false;
         openMeteoKeyChanged = false;
+        openWeatherKeyChanged = false;
+        settingsReset = false;
         pendingResult = null;
     }
 
@@ -2505,6 +2645,7 @@ final class SettingsScreen extends android.content.ContextWrapper {
     }
     private Dialog ownedDialog() {
         Dialog dialog = new Dialog(activity);
+        ActivityChrome.trackDialog(activity, dialog);
         dialog.setOwnerActivity(activity);
         return dialog;
     }
@@ -2550,11 +2691,9 @@ final class SettingsScreen extends android.content.ContextWrapper {
 
     private boolean forecastPagesPreferenceChanged() {
         SharedPreferences prefs = getSharedPreferences(UI_PREFS, MODE_PRIVATE);
-        return prefs.getBoolean(PREF_PRECIPITATION_PAGE, true)
+        return prefs.getBoolean(PREF_PRECIPITATION_PAGE, WeatherPreferences.DEFAULT_PRECIPITATION_PAGE)
                         != initialPrecipitationPageEnabled
-                || prefs.getBoolean(PREF_RADAR_PAGE, true) != initialRadarPageEnabled
-                || prefs.getBoolean(WeatherPreferences.PREF_COMBINED_FORECAST, false)
-                        != initialCombinedForecastEnabled;
+                || prefs.getBoolean(PREF_RADAR_PAGE, true) != initialRadarPageEnabled;
     }
 
     private boolean providerPreferenceChanged() {
@@ -2564,6 +2703,24 @@ final class SettingsScreen extends android.content.ContextWrapper {
 
     private boolean precipitationProviderPreferenceChanged() {
         return !OpenMeteoConfig.precipitationProvider(this).equals(initialPrecipitationProvider);
+    }
+
+    private boolean animationsPreferenceChanged() {
+        return getSharedPreferences(UI_PREFS, MODE_PRIVATE)
+                .getBoolean(PREF_ANIMATIONS, true) != initialAnimationsEnabled
+                || !new WeatherPreferences(this).animationPerformance()
+                        .equals(initialAnimationPerformance)
+                || !new WeatherPreferences(this).skyRenderQuality()
+                        .equals(initialSkyRenderQuality);
+    }
+
+    private boolean showYesterdayPreferenceChanged() {
+        return getSharedPreferences(UI_PREFS, MODE_PRIVATE)
+                .getBoolean(WeatherPreferences.PREF_SHOW_YESTERDAY, false) != initialShowYesterday;
+    }
+
+    private boolean radarThemePreferenceChanged() {
+        return !new WeatherPreferences(this).radarMapTheme().equals(initialRadarTheme);
     }
 
     private static String weatherDetailsSignature(SharedPreferences prefs) {
@@ -2599,6 +2756,8 @@ final class SettingsScreen extends android.content.ContextWrapper {
             if (newScroll != null) newScroll.post(() -> newScroll.scrollTo(0, scrollY));
         }
         if (backdrop != null) {
+            backdrop.setAnimationFrameIntervalMs(AnimationPace.frameIntervalMs(this));
+            backdrop.setSkyRenderScale(new WeatherPreferences(this).skyRenderScale());
             backdrop.setAnimationRunning(getSharedPreferences(UI_PREFS, MODE_PRIVATE)
                     .getBoolean(PREF_ANIMATIONS, true));
         }
@@ -2663,42 +2822,57 @@ final class SettingsScreen extends android.content.ContextWrapper {
                 saveDiagnosticLogs(data.getData());
             return;
         }
-        if (requestCode == REQUEST_API_PAGE) {
-            if (resultCode != RESULT_OK || data == null) return;
-            String action = data.getStringExtra(EXTRA_ACTION);
-            boolean apiKeyUpdated = ACTION_API_KEY_CHANGED.equals(action);
-            boolean openMeteoUpdated = ACTION_OPEN_METEO_KEY_CHANGED.equals(action);
-            boolean providerUpdated = data.getBooleanExtra(EXTRA_PROVIDER_CHANGED, false);
-            boolean precipProviderUpdated = data.getBooleanExtra(
-                    EXTRA_PRECIPITATION_PROVIDER_CHANGED, false);
-            if (apiKeyUpdated) apiKeyChanged = true;
-            if (openMeteoUpdated) openMeteoKeyChanged = true;
-            if (apiKeyUpdated || openMeteoUpdated || providerUpdated || precipProviderUpdated) {
-                String resultAction = apiKeyUpdated ? ACTION_API_KEY_CHANGED
-                        : openMeteoUpdated ? ACTION_OPEN_METEO_KEY_CHANGED
-                        : ACTION_PREFERENCES_CHANGED;
-                Intent forwarded = createResult(resultAction);
-                if (providerUpdated || openMeteoUpdated) {
-                    forwarded.putExtra(EXTRA_PROVIDER_CHANGED, true);
-                }
-                if (precipProviderUpdated) {
-                    forwarded.putExtra(EXTRA_PRECIPITATION_PROVIDER_CHANGED, true);
-                }
-                deliverAction(forwarded);
-                if (embeddedContainer != null) {
-                    initialProvider = OpenMeteoConfig.provider(this);
-                    initialPrecipitationProvider = OpenMeteoConfig.precipitationProvider(this);
-                    initialModel = OpenMeteoConfig.model(this);
-                    apiKeyChanged = false;
-                    openMeteoKeyChanged = false;
-                }
-                buildUi();
+        if (requestCode == REQUEST_SECTION_PAGE) {
+            if (embeddedContainer != null && activity instanceof MainActivity) {
+                ((MainActivity) activity).suppressNextResumeWeatherLoad = true;
             }
-            return;
+            if (resultCode == RESULT_OK && data != null) {
+                String action = data.getStringExtra(EXTRA_ACTION);
+                boolean apiKeyUpdated = ACTION_API_KEY_CHANGED.equals(action);
+                boolean openMeteoUpdated = ACTION_OPEN_METEO_KEY_CHANGED.equals(action);
+                boolean openWeatherUpdated = ACTION_OPEN_WEATHER_KEY_CHANGED.equals(action);
+                boolean providerUpdated = data.getBooleanExtra(EXTRA_PROVIDER_CHANGED, false);
+                boolean precipProviderUpdated = data.getBooleanExtra(
+                        EXTRA_PRECIPITATION_PROVIDER_CHANGED, false);
+                boolean reset = data.getBooleanExtra("extra_settings_reset", false);
+                temperatureUnitChanged |= data.getBooleanExtra(EXTRA_UNIT_CHANGED, false);
+                displayUnitChanged |= data.getBooleanExtra(EXTRA_DISPLAY_UNIT_CHANGED, false);
+                if (apiKeyUpdated) apiKeyChanged = true;
+                if (openMeteoUpdated) openMeteoKeyChanged = true;
+                if (openWeatherUpdated) openWeatherKeyChanged = true;
+                if (reset) settingsReset = true;
+                if (activity instanceof MainActivity) {
+                    MainActivity main = (MainActivity) activity;
+                    main.applyTileTransparency();
+                    main.applyForecastPagePreferences();
+                    main.updateDailyHistory();
+                    main.refreshTimeFormat();
+                    if (main.skyLayout != null) {
+                        main.skyLayout.setAnimationRunning(main.animationsAllowed());
+                    }
+                    main.applyAnimationPerformance();
+                }
+                if (apiKeyUpdated || openMeteoUpdated || openWeatherUpdated
+                        || providerUpdated || precipProviderUpdated || reset) {
+                    String resultAction = apiKeyUpdated ? ACTION_API_KEY_CHANGED
+                            : openWeatherUpdated ? ACTION_OPEN_WEATHER_KEY_CHANGED
+                            : openMeteoUpdated ? ACTION_OPEN_METEO_KEY_CHANGED
+                            : ACTION_PREFERENCES_CHANGED;
+                    Intent forwarded = createResult(resultAction);
+                    if (providerUpdated || openMeteoUpdated) {
+                        forwarded.putExtra(EXTRA_PROVIDER_CHANGED, true);
+                    }
+                    if (precipProviderUpdated) {
+                        forwarded.putExtra(EXTRA_PRECIPITATION_PROVIDER_CHANGED, true);
+                    }
+                    deliverAction(forwarded);
+                    if (embeddedContainer != null) {
+                        acceptChanges();
+                    }
+                }
+            }
+            if (page != null) buildUi();
         }
-        if (requestCode != REQUEST_UNITS_PAGE || resultCode != RESULT_OK || data == null) return;
-        temperatureUnitChanged |= data.getBooleanExtra(EXTRA_UNIT_CHANGED, false);
-        displayUnitChanged |= data.getBooleanExtra(EXTRA_DISPLAY_UNIT_CHANGED, false);
     }
 
     void onSaveInstanceState(Bundle outState) {
@@ -2708,7 +2882,11 @@ final class SettingsScreen extends android.content.ContextWrapper {
         outState.putBoolean(STATE_INITIAL_PRECIPITATION_PAGE,
                 initialPrecipitationPageEnabled);
         outState.putBoolean(STATE_INITIAL_RADAR_PAGE, initialRadarPageEnabled);
-        outState.putBoolean(STATE_INITIAL_COMBINED_FORECAST, initialCombinedForecastEnabled);
+        outState.putBoolean("state_initial_animations", initialAnimationsEnabled);
+        outState.putString("state_initial_animation_performance", initialAnimationPerformance);
+        outState.putString("state_initial_sky_render_quality", initialSkyRenderQuality);
+        outState.putBoolean("state_initial_show_yesterday", initialShowYesterday);
+        outState.putString("state_initial_radar_theme", initialRadarTheme);
         outState.putString(STATE_INITIAL_DETAILS, initialWeatherDetailsSignature);
         outState.putBoolean(STATE_TEMPERATURE_CHANGED, temperatureUnitChanged);
         outState.putBoolean(STATE_DISPLAY_CHANGED, displayUnitChanged);
@@ -2717,6 +2895,8 @@ final class SettingsScreen extends android.content.ContextWrapper {
         outState.putString("initial_model", initialModel);
         outState.putBoolean(STATE_API_KEY_CHANGED, apiKeyChanged);
         outState.putBoolean("open_meteo_key_changed", openMeteoKeyChanged);
+        outState.putBoolean("open_weather_key_changed", openWeatherKeyChanged);
+        outState.putBoolean("state_settings_reset", settingsReset);
     }
 
     void onRequestPermissionsResult(
@@ -2740,29 +2920,6 @@ final class SettingsScreen extends android.content.ContextWrapper {
             returnAction(ACTION_PREFERENCES_CHANGED);
             return;
         }
-        if (unitsPage) {
-            if (temperatureUnitChanged || displayUnitChanged) {
-                Intent result = new Intent();
-                result.putExtra(EXTRA_UNIT_CHANGED, temperatureUnitChanged);
-                result.putExtra(EXTRA_DISPLAY_UNIT_CHANGED, displayUnitChanged);
-                setResult(RESULT_OK, result);
-            }
-            finishAfterTransition();
-            return;
-        }
-        if (apiPage) {
-            String action = apiKeyChanged ? ACTION_API_KEY_CHANGED
-                    : openMeteoKeyChanged ? ACTION_OPEN_METEO_KEY_CHANGED
-                    : ACTION_PREFERENCES_CHANGED;
-            Intent result = createResult(action);
-            if (apiKeyChanged || openMeteoKeyChanged
-                    || result.hasExtra(EXTRA_PROVIDER_CHANGED)
-                    || result.hasExtra(EXTRA_PRECIPITATION_PROVIDER_CHANGED)) {
-                setResult(RESULT_OK, result);
-            }
-            finishAfterTransition();
-            return;
-        }
         boolean airQualityChanged = airQualityPreferenceChanged();
         boolean pollenChanged = pollenPreferenceChanged();
         boolean severeAlertsChanged = severeAlertsPreferenceChanged();
@@ -2770,24 +2927,19 @@ final class SettingsScreen extends android.content.ContextWrapper {
         boolean forecastPagesChanged = forecastPagesPreferenceChanged();
         boolean providerChanged = providerPreferenceChanged() || openMeteoKeyChanged;
         boolean precipitationProviderChanged = precipitationProviderPreferenceChanged();
+        boolean visualChanged = animationsPreferenceChanged()
+                || showYesterdayPreferenceChanged()
+                || radarThemePreferenceChanged();
         if (temperatureUnitChanged || displayUnitChanged || airQualityChanged || pollenChanged
                 || severeAlertsChanged || weatherDetailsChanged || forecastPagesChanged
-                || providerChanged || precipitationProviderChanged || apiKeyChanged) {
+                || providerChanged || precipitationProviderChanged || apiKeyChanged
+                || openWeatherKeyChanged || visualChanged || settingsReset) {
             String action = apiKeyChanged ? ACTION_API_KEY_CHANGED
+                    : openWeatherKeyChanged ? ACTION_OPEN_WEATHER_KEY_CHANGED
                     : openMeteoKeyChanged ? ACTION_OPEN_METEO_KEY_CHANGED
                     : ACTION_PREFERENCES_CHANGED;
-            Intent result = new Intent().putExtra(EXTRA_ACTION, action);
-            if (temperatureUnitChanged) result.putExtra(EXTRA_UNIT_CHANGED, true);
-            if (displayUnitChanged) result.putExtra(EXTRA_DISPLAY_UNIT_CHANGED, true);
-            if (airQualityChanged) result.putExtra(EXTRA_AIR_QUALITY_CHANGED, true);
-            if (pollenChanged) result.putExtra(EXTRA_POLLEN_CHANGED, true);
-            if (severeAlertsChanged) result.putExtra(EXTRA_SEVERE_ALERTS_CHANGED, true);
-            if (weatherDetailsChanged) result.putExtra(EXTRA_WEATHER_DETAILS_CHANGED, true);
-            if (forecastPagesChanged) result.putExtra(EXTRA_FORECAST_PAGES_CHANGED, true);
-            if (providerChanged) result.putExtra(EXTRA_PROVIDER_CHANGED, true);
-            if (precipitationProviderChanged) {
-                result.putExtra(EXTRA_PRECIPITATION_PROVIDER_CHANGED, true);
-            }
+            Intent result = createResult(action);
+            if (settingsReset) result.putExtra("extra_settings_reset", true);
             setResult(RESULT_OK, result);
         }
         finishAfterTransition();

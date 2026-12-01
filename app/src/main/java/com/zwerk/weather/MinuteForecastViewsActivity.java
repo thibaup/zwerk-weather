@@ -38,16 +38,12 @@ abstract class MinuteForecastViewsActivity extends ForecastViewsActivity {
         private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint markerPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint markerGlowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint tempLinePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint tempDotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint tempLabelPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path areaPath = new Path();
         private final Path topPath = new Path();
         private final Path runAreaPath = new Path();
         private final Typeface normalTypeface = Typeface.create("sans-serif", Typeface.NORMAL);
         private final Typeface boldTypeface = Typeface.create("sans-serif", Typeface.BOLD);
         private LinearGradient areaGradient;
-        private boolean compactCombinedLayout;
         private boolean useInches;
         private double currentRateCapMmPerHour = PRECIP_VISUAL_CAP_MM_H;
         private MinuteSelectionListener selectionListener;
@@ -67,29 +63,6 @@ abstract class MinuteForecastViewsActivity extends ForecastViewsActivity {
         private float[] segY = new float[32];
         private float[] precipRunX = new float[34];
         private float[] precipRunY = new float[34];
-
-        // Optional overlaid temperature evolution series.
-        private long[] tempEpochs;
-        private double[] tempValues;
-        private String[] tempLabels;
-        private String tempUnitSymbol = "";
-        private int tempCount;
-
-        // Reusable scratch buffers for temperature overlay rendering.
-        private float[] tempVisX = new float[32];
-        private float[] tempVisY = new float[32];
-        private double[] tempVisVal = new double[32];
-        private boolean[] tempVisHourly = new boolean[32];
-        private String[] tempVisLabel = new String[32];
-        private int[] tempRunStarts = new int[8];
-        private int[] tempRunLengths = new int[8];
-        private float[] tempSliceX = new float[32];
-        private float[] tempSliceY = new float[32];
-        private float[] placedLabelCenterX = new float[32];
-        private float[] placedLabelLeft = new float[32];
-        private float[] placedLabelTop = new float[32];
-        private float[] placedLabelRight = new float[32];
-        private float[] placedLabelBottom = new float[32];
 
         MinutePrecipitationGraphView(Context context, List<MinuteSegment> source, ZoneId zone,
                 Instant windowStart, Instant windowEnd) {
@@ -120,33 +93,11 @@ abstract class MinuteForecastViewsActivity extends ForecastViewsActivity {
             markerPaint.setStyle(Paint.Style.STROKE);
             markerGlowPaint.setStyle(Paint.Style.STROKE);
 
-            tempLinePaint.setStyle(Paint.Style.STROKE);
-            tempLinePaint.setStrokeWidth(density * 2.2f);
-            tempLinePaint.setStrokeJoin(Paint.Join.ROUND);
-            tempLinePaint.setStrokeCap(Paint.Cap.ROUND);
-            tempLinePaint.setColor(Color.argb(235, 255, 255, 255));
-
-            tempDotPaint.setStyle(Paint.Style.FILL);
-            tempDotPaint.setColor(Color.WHITE);
-
-            tempLabelPaint.setTypeface(normalTypeface);
-            tempLabelPaint.setTextAlign(Paint.Align.CENTER);
-            tempLabelPaint.setTextSize(12f * scaledDensity);
-            tempLabelPaint.setColor(Color.WHITE);
-
             textPaint.setTypeface(normalTypeface);
             textPaint.setTextSize(10f * scaledDensity);
             selectedTimeMillis = nearestSelectableTime(Instant.now().toEpochMilli());
             selectedIndex = segmentIndexForTime(selectedTimeMillis);
             updateAccessibility(false);
-        }
-
-        void setCompactCombinedLayout(boolean enabled) {
-            if (compactCombinedLayout == enabled) return;
-            compactCombinedLayout = enabled;
-            if (getHeight() > 0) updateAreaGradient(getHeight());
-            requestLayout();
-            invalidate();
         }
 
         void setUseInches(boolean inches) {
@@ -157,32 +108,14 @@ abstract class MinuteForecastViewsActivity extends ForecastViewsActivity {
         }
 
         @Override
-        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-            if (!compactCombinedLayout) {
-                super.onMeasure(widthMeasureSpec, heightMeasureSpec);
-                return;
-            }
-            float density = getResources().getDisplayMetrics().density;
-            float scaledDensity = getResources().getDisplayMetrics().scaledDensity;
-            float fontScale = Math.max(1f, scaledDensity / Math.max(0.1f, density));
-            int desiredWidth = Math.round(336f * density);
-            int desiredHeight = Math.round(202f * density + 30f * density * (fontScale - 1f));
-            setMeasuredDimension(
-                    resolveSize(desiredWidth, widthMeasureSpec),
-                    resolveSize(desiredHeight, heightMeasureSpec));
-        }
-
-        @Override
         protected void onSizeChanged(int w, int h, int oldw, int oldh) {
             super.onSizeChanged(w, h, oldw, oldh);
             updateAreaGradient(h);
         }
 
         private void updateAreaGradient(int h) {
-            float top = compactCombinedLayout ? dp(28) : dp(30);
-            float bottom = compactCombinedLayout
-                    ? Math.max(top + dp(40), h - dp(38))
-                    : Math.max(top + dp(100), h - dp(12));
+            float top = dp(30);
+            float bottom = Math.max(top + dp(100), h - dp(12));
             areaGradient = new LinearGradient(
                     0, top, 0, bottom,
                     new int[]{
@@ -205,96 +138,6 @@ abstract class MinuteForecastViewsActivity extends ForecastViewsActivity {
             selectedIndex = segmentIndexForTime(selectedTimeMillis);
             dispatchSelection(false);
             invalidate();
-        }
-
-        void setTemperatureSeries(long[] epochsMillis, double[] temperatures,
-                String[] labels, String unitSymbol) {
-            tempUnitSymbol = unitSymbol == null ? "" : unitSymbol;
-            if (epochsMillis == null || temperatures == null) {
-                clearTemperatureSeries();
-                return;
-            }
-            int rawCount = Math.min(epochsMillis.length, temperatures.length);
-            if (rawCount <= 0) {
-                clearTemperatureSeries();
-                return;
-            }
-
-            long[] sortedEpochs = new long[rawCount];
-            double[] sortedValues = new double[rawCount];
-            String[] sortedLabels = new String[rawCount];
-            int count = 0;
-            for (int i = 0; i < rawCount; i++) {
-                long epoch = epochsMillis[i];
-                double temp = temperatures[i];
-                String label = labels != null && i < labels.length && labels[i] != null
-                        ? labels[i].trim() : "";
-                int pos = count;
-                while (pos > 0 && sortedEpochs[pos - 1] > epoch) pos--;
-                if (pos > 0 && sortedEpochs[pos - 1] == epoch) {
-                    if (Double.isFinite(temp) || !Double.isFinite(sortedValues[pos - 1])) {
-                        sortedValues[pos - 1] = temp;
-                        sortedLabels[pos - 1] = label;
-                    }
-                    continue;
-                }
-                if (pos < count) {
-                    System.arraycopy(sortedEpochs, pos, sortedEpochs, pos + 1, count - pos);
-                    System.arraycopy(sortedValues, pos, sortedValues, pos + 1, count - pos);
-                    System.arraycopy(sortedLabels, pos, sortedLabels, pos + 1, count - pos);
-                }
-                sortedEpochs[pos] = epoch;
-                sortedValues[pos] = temp;
-                sortedLabels[pos] = label;
-                count++;
-            }
-
-            tempEpochs = sortedEpochs;
-            tempValues = sortedValues;
-            tempLabels = sortedLabels;
-            tempCount = count;
-            if (selectionListener != null) dispatchSelection(false);
-            else updateAccessibility(false);
-            invalidate();
-        }
-
-        private void clearTemperatureSeries() {
-            tempEpochs = null;
-            tempValues = null;
-            tempLabels = null;
-            tempCount = 0;
-            if (selectionListener != null) dispatchSelection(false);
-            else updateAccessibility(false);
-            invalidate();
-        }
-
-        Double temperatureAt(long epochMillis) {
-            if (tempCount <= 0 || tempEpochs == null || tempValues == null) return null;
-            if (epochMillis < tempEpochs[0] || epochMillis > tempEpochs[tempCount - 1]) return null;
-            if (tempCount == 1) {
-                return epochMillis == tempEpochs[0] && Double.isFinite(tempValues[0])
-                        ? tempValues[0] : null;
-            }
-            int lo = 0;
-            int hi = tempCount - 1;
-            while (lo <= hi) {
-                int mid = (lo + hi) >>> 1;
-                long midEpoch = tempEpochs[mid];
-                if (midEpoch == epochMillis) {
-                    return Double.isFinite(tempValues[mid]) ? tempValues[mid] : null;
-                }
-                if (midEpoch < epochMillis) lo = mid + 1;
-                else hi = mid - 1;
-            }
-            if (hi < 0 || lo >= tempCount) return null;
-            double v0 = tempValues[hi];
-            double v1 = tempValues[lo];
-            if (!Double.isFinite(v0) || !Double.isFinite(v1)) return null;
-            long span = tempEpochs[lo] - tempEpochs[hi];
-            if (span <= 0L) return v0;
-            double fraction = (epochMillis - tempEpochs[hi]) / (double) span;
-            double interpolated = v0 + (v1 - v0) * fraction;
-            return Double.isFinite(interpolated) ? interpolated : null;
         }
 
         private int segmentIndexForTime(long epochMillis) {
@@ -362,58 +205,18 @@ abstract class MinuteForecastViewsActivity extends ForecastViewsActivity {
             float density = getResources().getDisplayMetrics().density;
             float scaledDensity = getResources().getDisplayMetrics().scaledDensity;
             plotLeft = dp(8);
-            if (compactCombinedLayout) {
-                plotRight = Math.max(plotLeft + dp(100), getWidth() - dp(8));
-                plotTop = dp(28);
-                plotBottom = Math.max(plotTop + dp(40), getHeight() - dp(38));
-            } else {
-                plotRight = Math.max(plotLeft + dp(100), getWidth() - dp(70));
-                plotTop = dp(30);
-                plotBottom = Math.max(plotTop + dp(100), getHeight() - dp(12));
-            }
+            plotRight = Math.max(plotLeft + dp(100), getWidth() - dp(70));
+            plotTop = dp(30);
+            plotBottom = Math.max(plotTop + dp(100), getHeight() - dp(12));
 
             long minTime = windowStartMillis;
             long maxTime = windowEndMillis;
             if (maxTime <= minTime) maxTime = minTime + 1L;
 
-            String scaleCaption = "";
-            float scaleCaptionLeft = Float.POSITIVE_INFINITY;
-            if (compactCombinedLayout) {
-                double peakMm = peakVisibleRateMmPerHour(minTime, maxTime);
-                if (useInches) {
-                    double peakIn = peakMm / 25.4d;
-                    double capIn = peakIn <= 0.2d ? 0.2d
-                            : peakIn <= 0.4d ? 0.4d
-                            : peakIn <= 0.6d ? 0.6d
-                            : Math.ceil(peakIn * 5d) / 5d;
-                    currentRateCapMmPerHour = capIn * 25.4d;
-                    scaleCaption = formatScaleCeiling(capIn) + " "
-                            + UiTranslations.text(getContext(), "in/h");
-                } else {
-                    double capMm = peakMm <= 5.0d ? 5.0d
-                            : peakMm <= 10.0d ? 10.0d
-                            : peakMm <= 15.0d ? 15.0d
-                            : Math.ceil(peakMm / 5.0d) * 5.0d;
-                    currentRateCapMmPerHour = capMm;
-                    scaleCaption = formatScaleCeiling(capMm) + " "
-                            + UiTranslations.text(getContext(), "mm/h");
-                }
-            } else {
-                currentRateCapMmPerHour = useInches ? 0.6d * 25.4d : PRECIP_VISUAL_CAP_MM_H;
-            }
+            currentRateCapMmPerHour = useInches ? 0.6d * 25.4d : PRECIP_VISUAL_CAP_MM_H;
 
-            drawIntensityBands(canvas, tempCount > 0);
+            drawIntensityBands(canvas);
             drawTimeTicks(canvas, scaledDensity);
-
-            if (compactCombinedLayout && !scaleCaption.isEmpty()) {
-                textPaint.setTypeface(normalTypeface);
-                textPaint.setTextSize(10f * scaledDensity);
-                textPaint.setTextAlign(Paint.Align.RIGHT);
-                textPaint.setColor(Color.argb(128, 176, 226, 255));
-                float captionRight = plotRight - dp(2);
-                scaleCaptionLeft = captionRight - textPaint.measureText(scaleCaption);
-                canvas.drawText(scaleCaption, captionRight, plotTop + dp(12), textPaint);
-            }
 
             boolean hasSelection = selectedIndex >= 0 && selectedIndex < segments.size();
             float selectedX = hasSelection ? xForTime(selectedTimeMillis, minTime, maxTime) : Float.NaN;
@@ -452,10 +255,6 @@ abstract class MinuteForecastViewsActivity extends ForecastViewsActivity {
                 textPaint.setTypeface(normalTypeface);
             }
 
-            float selectedTempY = drawTemperatureOverlay(canvas, minTime, maxTime, density,
-                    scaledDensity, hasNowMarker, nowBadgeLeft, nowBadgeTop, nowBadgeRight,
-                    nowBadgeBottom, scaleCaptionLeft, hasSelection, selectedX);
-
             if (hasNowMarker) {
                 textPaint.setTextSize(10f * scaledDensity);
                 textPaint.setTypeface(boldTypeface);
@@ -490,11 +289,6 @@ abstract class MinuteForecastViewsActivity extends ForecastViewsActivity {
                     markerPaint.setColor(Color.argb(250, 236, 251, 255));
                     canvas.drawCircle(selectedX, cy, Math.max(2f, density * 2.5f), markerPaint);
                     markerPaint.setStyle(Paint.Style.STROKE);
-                }
-
-                if (Float.isFinite(selectedTempY)) {
-                    tempDotPaint.setColor(Color.WHITE);
-                    canvas.drawCircle(selectedX, selectedTempY, density * 4.5f, tempDotPaint);
                 }
             }
         }
@@ -639,288 +433,6 @@ abstract class MinuteForecastViewsActivity extends ForecastViewsActivity {
             return currentSelectedY;
         }
 
-        private float drawTemperatureOverlay(Canvas canvas, long minTime, long maxTime, float density,
-                float scaledDensity, boolean hasNowBadge, float nowLeft, float nowTop,
-                float nowRight, float nowBottom, float scaleCaptionLeft,
-                boolean hasSelection, float selectedX) {
-            if (tempCount <= 0 || tempEpochs == null || tempValues == null) return Float.NaN;
-
-            int visCount = 0;
-            int runCount = 0;
-            double minTemp = Double.POSITIVE_INFINITY;
-            double maxTemp = Double.NEGATIVE_INFINITY;
-
-            int i = 0;
-            while (i < tempCount) {
-                while (i < tempCount && !Double.isFinite(tempValues[i])) i++;
-                if (i >= tempCount) break;
-                int runStartIdx = i;
-                while (i < tempCount && Double.isFinite(tempValues[i])) i++;
-                int runEndIdx = i - 1;
-
-                if (tempEpochs[runEndIdx] < minTime || tempEpochs[runStartIdx] > maxTime) continue;
-
-                int visStart = visCount;
-                boolean hasExactStart = false;
-                boolean hasExactEnd = false;
-                for (int k = runStartIdx; k <= runEndIdx; k++) {
-                    if (tempEpochs[k] == minTime) hasExactStart = true;
-                    if (tempEpochs[k] == maxTime) hasExactEnd = true;
-                }
-
-                if (tempEpochs[runStartIdx] < minTime && !hasExactStart) {
-                    Double startVal = interpolateInRun(minTime, runStartIdx, runEndIdx);
-                    if (startVal != null) {
-                        ensureTempVisCapacity(visCount + 1);
-                        tempVisX[visCount] = plotLeft;
-                        tempVisVal[visCount] = startVal;
-                        tempVisHourly[visCount] = false;
-                        tempVisLabel[visCount] = "";
-                        minTemp = Math.min(minTemp, startVal);
-                        maxTemp = Math.max(maxTemp, startVal);
-                        visCount++;
-                    }
-                }
-
-                for (int k = runStartIdx; k <= runEndIdx; k++) {
-                    long epoch = tempEpochs[k];
-                    if (epoch < minTime || epoch > maxTime) continue;
-                    double val = tempValues[k];
-                    ensureTempVisCapacity(visCount + 1);
-                    tempVisX[visCount] = xForTime(epoch, minTime, maxTime);
-                    tempVisVal[visCount] = val;
-                    tempVisHourly[visCount] = true;
-                    tempVisLabel[visCount] = formatTempLabel(k, val);
-                    minTemp = Math.min(minTemp, val);
-                    maxTemp = Math.max(maxTemp, val);
-                    visCount++;
-                }
-
-                if (tempEpochs[runEndIdx] > maxTime && !hasExactEnd) {
-                    Double endVal = interpolateInRun(maxTime, runStartIdx, runEndIdx);
-                    if (endVal != null) {
-                        ensureTempVisCapacity(visCount + 1);
-                        tempVisX[visCount] = plotRight;
-                        tempVisVal[visCount] = endVal;
-                        tempVisHourly[visCount] = false;
-                        tempVisLabel[visCount] = "";
-                        minTemp = Math.min(minTemp, endVal);
-                        maxTemp = Math.max(maxTemp, endVal);
-                        visCount++;
-                    }
-                }
-
-                int visLen = visCount - visStart;
-                if (visLen > 0) {
-                    ensureTempRunCapacity(runCount + 1);
-                    tempRunStarts[runCount] = visStart;
-                    tempRunLengths[runCount] = visLen;
-                    runCount++;
-                }
-            }
-
-            if (visCount <= 0 || !Double.isFinite(minTemp) || !Double.isFinite(maxTemp)) {
-                return Float.NaN;
-            }
-
-            double scaleMin = minTemp;
-            double scaleMax = maxTemp;
-            if (compactCombinedLayout) {
-                double pad = Math.max(1.0d, (scaleMax - scaleMin) * 0.15d);
-                scaleMin -= pad;
-                scaleMax += pad;
-            } else if (scaleMax - scaleMin < 1.0d) {
-                double mid = (scaleMin + scaleMax) * 0.5d;
-                scaleMin = mid - 1.0d;
-                scaleMax = mid + 1.0d;
-            }
-
-            float tempTop = compactCombinedLayout ? plotTop : plotTop + dp(28);
-            float tempBottom = compactCombinedLayout
-                    ? plotBottom
-                    : Math.max(tempTop + dp(16), plotBottom - dp(22));
-
-            for (int k = 0; k < visCount; k++) {
-                tempVisY[k] = yForTemperature(tempVisVal[k], scaleMin, scaleMax, tempTop, tempBottom);
-            }
-
-            float selectedTempY = Float.NaN;
-            for (int r = 0; r < runCount; r++) {
-                int start = tempRunStarts[r];
-                int len = tempRunLengths[r];
-                ensureTempSliceCapacity(len);
-                int sliceLen = 0;
-                for (int k = 0; k < len; k++) {
-                    float px = tempVisX[start + k];
-                    float py = tempVisY[start + k];
-                    if (sliceLen == 0 || px > tempSliceX[sliceLen - 1] + 0.01f) {
-                        tempSliceX[sliceLen] = px;
-                        tempSliceY[sliceLen] = py;
-                        sliceLen++;
-                    } else {
-                        tempSliceY[sliceLen - 1] = py;
-                    }
-                }
-                if (sliceLen >= 2) {
-                    Path tempCurve = CombinedForecastWidgetChart.buildMonotonePath(
-                            tempSliceX, tempSliceY, sliceLen, tempTop, tempBottom);
-                    canvas.drawPath(tempCurve, tempLinePaint);
-                    if (hasSelection && !Float.isFinite(selectedTempY)
-                            && selectedX >= tempSliceX[0] - 0.5f
-                            && selectedX <= tempSliceX[sliceLen - 1] + 0.5f) {
-                        selectedTempY = evaluateMonotoneY(tempSliceX, tempSliceY, sliceLen,
-                                tempTop, tempBottom, selectedX);
-                    }
-                } else if (sliceLen == 1 && hasSelection && !Float.isFinite(selectedTempY)
-                        && Math.abs(selectedX - tempSliceX[0]) <= Math.max(2f, density * 2f)) {
-                    selectedTempY = tempSliceY[0];
-                }
-            }
-
-            if (hasSelection && !Float.isFinite(selectedTempY)) {
-                Double selectedTemp = temperatureAt(selectedTimeMillis);
-                if (selectedTemp != null) {
-                    selectedTempY = yForTemperature(selectedTemp, scaleMin, scaleMax,
-                            tempTop, tempBottom);
-                }
-            }
-
-            Paint.FontMetrics fm = tempLabelPaint.getFontMetrics();
-            float dotRadius = density * 2.3f;
-            float labelGapAbove = compactCombinedLayout ? dp(11) : dp(7);
-            float labelGapBelow = dp(7);
-            float minLabelTop = compactCombinedLayout ? dp(2) : plotTop + dp(2);
-            float minLabelGapX = Math.max(dp(56), 56f * scaledDensity);
-            float padX = dp(6);
-            float padY = dp(2);
-            float nowPadX = dp(4);
-            float nowTopZoneBottom = plotTop + dp(46);
-            int placedCount = 0;
-
-            tempDotPaint.setColor(Color.WHITE);
-            for (int k = 0; k < visCount; k++) {
-                if (!tempVisHourly[k]) continue;
-                float px = tempVisX[k];
-                float py = tempVisY[k];
-                canvas.drawCircle(px, py, dotRadius, tempDotPaint);
-
-                String label = tempVisLabel[k];
-                if (label == null || label.isEmpty()) continue;
-
-                float halfW = tempLabelPaint.measureText(label) * 0.5f;
-                float labelX = clamp(px, plotLeft + halfW + dp(2), plotRight - halfW - dp(2));
-                float left = labelX - halfW;
-                float right = labelX + halfW;
-
-                if (hasNowBadge && py < nowTopZoneBottom
-                        && right + nowPadX > nowLeft && left - nowPadX < nowRight) {
-                    continue;
-                }
-
-                float aboveBase = py - labelGapAbove;
-                float aboveTop = aboveBase + fm.ascent;
-                float aboveBottom = aboveBase + fm.descent;
-
-                float belowBase = py + labelGapBelow - fm.ascent;
-                float belowTop = belowBase + fm.ascent;
-                float belowBottom = belowBase + fm.descent;
-
-                float chosenBase = Float.NaN;
-                float chosenTop = 0f;
-                float chosenBottom = 0f;
-
-                if (canPlaceTempLabel(labelX, left, aboveTop, right, aboveBottom, minLabelTop,
-                        hasNowBadge, nowLeft, nowTop, nowRight, nowBottom, nowPadX,
-                        scaleCaptionLeft, placedCount, minLabelGapX, padX, padY)) {
-                    chosenBase = aboveBase;
-                    chosenTop = aboveTop;
-                    chosenBottom = aboveBottom;
-                } else if (canPlaceTempLabel(labelX, left, belowTop, right, belowBottom, minLabelTop,
-                        hasNowBadge, nowLeft, nowTop, nowRight, nowBottom, nowPadX,
-                        scaleCaptionLeft, placedCount, minLabelGapX, padX, padY)) {
-                    chosenBase = belowBase;
-                    chosenTop = belowTop;
-                    chosenBottom = belowBottom;
-                }
-
-                if (Float.isFinite(chosenBase)) {
-                    canvas.drawText(label, labelX, chosenBase, tempLabelPaint);
-                    ensurePlacedLabelCapacity(placedCount + 1);
-                    placedLabelCenterX[placedCount] = labelX;
-                    placedLabelLeft[placedCount] = left;
-                    placedLabelTop[placedCount] = chosenTop;
-                    placedLabelRight[placedCount] = right;
-                    placedLabelBottom[placedCount] = chosenBottom;
-                    placedCount++;
-                }
-            }
-
-            return selectedTempY;
-        }
-
-        private boolean canPlaceTempLabel(float centerX, float left, float top, float right, float bottom,
-                float minLabelTop, boolean hasNowBadge, float nowLeft, float nowTop, float nowRight,
-                float nowBottom, float nowPadX, float scaleCaptionLeft, int placedCount,
-                float minLabelGapX, float padX, float padY) {
-            if (top < minLabelTop || bottom > plotBottom - dp(2)) return false;
-            if (hasNowBadge
-                    && right + nowPadX > nowLeft && left - nowPadX < nowRight
-                    && bottom + padY > nowTop && top - padY < nowBottom) {
-                return false;
-            }
-            if (Float.isFinite(scaleCaptionLeft)
-                    && right + dp(4) > scaleCaptionLeft
-                    && bottom + padY > plotTop && top - padY < plotTop + dp(16)) {
-                return false;
-            }
-            for (int i = 0; i < placedCount; i++) {
-                if (Math.abs(centerX - placedLabelCenterX[i]) < minLabelGapX) {
-                    return false;
-                }
-                if (right + padX > placedLabelLeft[i] && left - padX < placedLabelRight[i]
-                        && bottom + padY > placedLabelTop[i] && top - padY < placedLabelBottom[i]) {
-                    return false;
-                }
-            }
-            return true;
-        }
-
-        private Double interpolateInRun(long targetEpoch, int runStartIdx, int runEndIdx) {
-            if (targetEpoch < tempEpochs[runStartIdx] || targetEpoch > tempEpochs[runEndIdx]) {
-                return null;
-            }
-            for (int k = runStartIdx; k < runEndIdx; k++) {
-                long e0 = tempEpochs[k];
-                long e1 = tempEpochs[k + 1];
-                if (targetEpoch == e0) return tempValues[k];
-                if (targetEpoch == e1) return tempValues[k + 1];
-                if (targetEpoch > e0 && targetEpoch < e1) {
-                    long span = e1 - e0;
-                    if (span <= 0L) return tempValues[k];
-                    double t = (targetEpoch - e0) / (double) span;
-                    double v = tempValues[k] + (tempValues[k + 1] - tempValues[k]) * t;
-                    return Double.isFinite(v) ? v : null;
-                }
-            }
-            return targetEpoch == tempEpochs[runStartIdx] ? tempValues[runStartIdx] : null;
-        }
-
-        private String formatTempLabel(int index, double value) {
-            if (tempLabels != null && index >= 0 && index < tempLabels.length
-                    && tempLabels[index] != null && !tempLabels[index].isEmpty()) {
-                return tempLabels[index];
-            }
-            return Math.round(value) + "°";
-        }
-
-        private float yForTemperature(double value, double minTemp, double maxTemp,
-                float top, float bottom) {
-            if (maxTemp <= minTemp) return (top + bottom) * 0.5f;
-            double fraction = (value - minTemp) / (maxTemp - minTemp);
-            fraction = Math.max(0d, Math.min(1d, fraction));
-            return bottom - (float) fraction * (bottom - top);
-        }
-
         private float evaluateMonotoneY(float[] xs, float[] ys, int count,
                 float minY, float maxY, float targetX) {
             if (count <= 0) return maxY;
@@ -1015,70 +527,25 @@ abstract class MinuteForecastViewsActivity extends ForecastViewsActivity {
             precipRunY = Arrays.copyOf(precipRunY, next);
         }
 
-        private void ensureTempVisCapacity(int required) {
-            if (required <= tempVisX.length) return;
-            int next = Math.max(required, tempVisX.length * 2);
-            tempVisX = Arrays.copyOf(tempVisX, next);
-            tempVisY = Arrays.copyOf(tempVisY, next);
-            tempVisVal = Arrays.copyOf(tempVisVal, next);
-            tempVisHourly = Arrays.copyOf(tempVisHourly, next);
-            tempVisLabel = Arrays.copyOf(tempVisLabel, next);
-        }
-
-        private void ensureTempRunCapacity(int required) {
-            if (required <= tempRunStarts.length) return;
-            int next = Math.max(required, tempRunStarts.length * 2);
-            tempRunStarts = Arrays.copyOf(tempRunStarts, next);
-            tempRunLengths = Arrays.copyOf(tempRunLengths, next);
-        }
-
-        private void ensureTempSliceCapacity(int required) {
-            if (required <= tempSliceX.length) return;
-            int next = Math.max(required, tempSliceX.length * 2);
-            tempSliceX = Arrays.copyOf(tempSliceX, next);
-            tempSliceY = Arrays.copyOf(tempSliceY, next);
-        }
-
-        private void ensurePlacedLabelCapacity(int required) {
-            if (required <= placedLabelLeft.length) return;
-            int next = Math.max(required, placedLabelLeft.length * 2);
-            placedLabelCenterX = Arrays.copyOf(placedLabelCenterX, next);
-            placedLabelLeft = Arrays.copyOf(placedLabelLeft, next);
-            placedLabelTop = Arrays.copyOf(placedLabelTop, next);
-            placedLabelRight = Arrays.copyOf(placedLabelRight, next);
-            placedLabelBottom = Arrays.copyOf(placedLabelBottom, next);
-        }
-
-        private void drawIntensityBands(Canvas canvas, boolean subtle) {
-            if (compactCombinedLayout) {
-                gridPaint.setColor(Color.argb(24, 255, 255, 255));
-                canvas.drawLine(plotLeft, plotTop, plotRight, plotTop, gridPaint);
-                canvas.drawLine(plotLeft, (plotTop + plotBottom) * 0.5f,
-                        plotRight, (plotTop + plotBottom) * 0.5f, gridPaint);
-                gridPaint.setColor(Color.argb(62, 245, 250, 255));
-                canvas.drawLine(plotLeft, plotBottom, plotRight, plotBottom, gridPaint);
-                return;
-            }
-
+        private void drawIntensityBands(Canvas canvas) {
             float lightTop = yForRate(PRECIP_LIGHT_MAX_MM_H);
             float moderateTop = yForRate(PRECIP_MODERATE_MAX_MM_H);
 
-            bandPaint.setColor(Color.argb(subtle ? 5 : 12, 142, 226, 255));
+            bandPaint.setColor(Color.argb(12, 142, 226, 255));
             canvas.drawRect(plotLeft, lightTop, plotRight, plotBottom, bandPaint);
-            bandPaint.setColor(Color.argb(subtle ? 7 : 17, 104, 198, 255));
+            bandPaint.setColor(Color.argb(17, 104, 198, 255));
             canvas.drawRect(plotLeft, moderateTop, plotRight, lightTop, bandPaint);
-            bandPaint.setColor(Color.argb(subtle ? 10 : 22, 74, 152, 235));
+            bandPaint.setColor(Color.argb(22, 74, 152, 235));
             canvas.drawRect(plotLeft, plotTop, plotRight, moderateTop, bandPaint);
 
-            gridPaint.setColor(Color.argb(subtle ? 56 : 62, 245, 250, 255));
+            gridPaint.setColor(Color.argb(62, 245, 250, 255));
             canvas.drawLine(plotLeft, plotBottom, plotRight, plotBottom, gridPaint);
-            gridPaint.setColor(Color.argb(subtle ? 24 : 62, 245, 250, 255));
             canvas.drawLine(plotLeft, lightTop, plotRight, lightTop, gridPaint);
             canvas.drawLine(plotLeft, moderateTop, plotRight, moderateTop, gridPaint);
 
             textPaint.setTypeface(normalTypeface);
             textPaint.setTextSize(10f * getResources().getDisplayMetrics().scaledDensity);
-            textPaint.setColor(Color.argb(subtle ? 148 : 188, 255, 255, 255));
+            textPaint.setColor(Color.argb(188, 255, 255, 255));
             textPaint.setTextAlign(Paint.Align.LEFT);
             float labelX = plotRight + dp(7);
             canvas.drawText(UiTranslations.text(getContext(), "Light"), labelX,
@@ -1095,22 +562,6 @@ abstract class MinuteForecastViewsActivity extends ForecastViewsActivity {
             if (maxTime <= minTime) maxTime = minTime + 1L;
 
             textPaint.setTypeface(normalTypeface);
-            if (compactCombinedLayout) {
-                textPaint.setTextSize(12f * scaledDensity);
-                textPaint.setColor(Color.argb(220, 255, 255, 255));
-                float baselineY = getHeight() - dp(10);
-                for (int i = 0; i < 4; i++) {
-                    float fraction = i / 3f;
-                    long time = minTime + Math.round((maxTime - minTime) * fraction);
-                    float x = plotLeft + (plotRight - plotLeft) * fraction;
-                    if (i == 0) textPaint.setTextAlign(Paint.Align.LEFT);
-                    else if (i == 3) textPaint.setTextAlign(Paint.Align.RIGHT);
-                    else textPaint.setTextAlign(Paint.Align.CENTER);
-                    canvas.drawText(formatTime(Instant.ofEpochMilli(time), zone), x, baselineY, textPaint);
-                }
-                return;
-            }
-
             textPaint.setTextSize(10f * scaledDensity);
             textPaint.setColor(Color.argb(190, 255, 255, 255));
             for (int i = 0; i < 4; i++) {
@@ -1301,11 +752,6 @@ abstract class MinuteForecastViewsActivity extends ForecastViewsActivity {
             Instant selectedInstant = Instant.ofEpochMilli(selectedTimeMillis);
             String detail = localizedMinuteSelectionDetail(getContext(), segment,
                     selectedInstant, zone);
-            Double selectedTemp = temperatureAt(selectedTimeMillis);
-            if (selectedTemp != null) {
-                String unit = tempUnitSymbol.isEmpty() ? "°" : tempUnitSymbol;
-                detail = detail + ", " + Math.round(selectedTemp) + unit;
-            }
             String description = UiTranslations.text(getContext(), "Minute precipitation graph. ")
                     + detail + UiTranslations.text(getContext(),
                     ". Swipe or use left and right to move in two-minute steps.");

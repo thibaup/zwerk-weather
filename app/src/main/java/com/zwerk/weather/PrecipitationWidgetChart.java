@@ -19,6 +19,13 @@ final class PrecipitationWidgetChart {
     static Bitmap render(PrecipitationWidgetData data, int widthDp, int heightDp,
             String[] timeLabels, String emptyLabel, float textScale,
             boolean useInches, float density) {
+        return render(data, widthDp, heightDp, timeLabels, emptyLabel, textScale,
+                useInches, density, CombinedForecastData.PRECIP_STYLE_LINE);
+    }
+
+    static Bitmap render(PrecipitationWidgetData data, int widthDp, int heightDp,
+            String[] timeLabels, String emptyLabel, float textScale,
+            boolean useInches, float density, String precipitationStyle) {
         int width = Math.max(160, Math.min(600, widthDp));
         int height = Math.max(32, Math.min(280, heightDp));
         float scaleFactor = CombinedForecastWidgetChart.bitmapScale(width, height, density);
@@ -57,22 +64,41 @@ final class PrecipitationWidgetChart {
         }
 
         float cell = (right - left) / PrecipitationWidgetData.BIN_COUNT;
-        float gap = Math.max(0.8f, Math.min(2.5f, cell * 0.24f));
-        RectF bar = new RectF();
-        Shader fill = new LinearGradient(0f, top, 0f, bottom,
-                Color.rgb(210, 250, 255), Color.rgb(77, 183, 244), Shader.TileMode.CLAMP);
-        for (int i = 0; i < data.amountsMm.length; i++) {
-            float x = left + i * cell + gap / 2f;
-            float end = left + (i + 1) * cell - gap / 2f;
-            double amount = data.amountsMm[i];
-            if (Double.isFinite(amount) && amount > 0d) {
-                double displayAmount = useInches ? amount / 25.4d : amount;
-                paint.setShader(fill);
-                paint.setAlpha(255);
-                paint.setStyle(Paint.Style.FILL);
-                float barTop = bottom - plotHeight * (float) Math.min(1d, displayAmount / maximum);
-                bar.set(x, barTop, end, bottom);
-                canvas.drawRoundRect(bar, 1.2f, 1.2f, paint);
+        String style = CombinedForecastData.normalizePrecipitationStyle(precipitationStyle);
+        if (CombinedForecastData.PRECIP_STYLE_LINE.equals(style)) {
+            int n = data.amountsMm.length;
+            float[] xs = new float[n];
+            float[] fractions = new float[n];
+            for (int i = 0; i < n; i++) {
+                xs[i] = left + (i + 0.5f) * cell;
+                double amount = data.amountsMm[i];
+                if (Double.isFinite(amount) && amount >= 0d) {
+                    double displayAmount = useInches ? amount / 25.4d : amount;
+                    fractions[i] = maximum <= 0d ? 0f : (float) Math.max(0d, Math.min(1d, displayAmount / maximum));
+                } else {
+                    fractions[i] = Float.NaN;
+                }
+            }
+            CombinedForecastWidgetChart.drawPrecipitationLine(
+                    canvas, xs, fractions, n, top, bottom, 1.55f, 0f);
+        } else {
+            float gap = Math.max(0.8f, Math.min(2.5f, cell * 0.24f));
+            RectF bar = new RectF();
+            Shader fill = new LinearGradient(0f, top, 0f, bottom,
+                    Color.rgb(210, 250, 255), Color.rgb(77, 183, 244), Shader.TileMode.CLAMP);
+            for (int i = 0; i < data.amountsMm.length; i++) {
+                float x = left + i * cell + gap / 2f;
+                float end = left + (i + 1) * cell - gap / 2f;
+                double amount = data.amountsMm[i];
+                if (Double.isFinite(amount) && amount > 0d) {
+                    double displayAmount = useInches ? amount / 25.4d : amount;
+                    paint.setShader(fill);
+                    paint.setAlpha(255);
+                    paint.setStyle(Paint.Style.FILL);
+                    float barTop = bottom - plotHeight * (float) Math.min(1d, displayAmount / maximum);
+                    bar.set(x, barTop, end, bottom);
+                    canvas.drawRoundRect(bar, 1.2f, 1.2f, paint);
+                }
             }
         }
         paint.setShader(null);

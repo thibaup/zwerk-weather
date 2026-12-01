@@ -269,7 +269,16 @@ final class RadarBackdrop {
             if (node == null) {
                 node = new android.graphics.RenderNode("ZwerkRadarBackdropBlur");
                 owner.filteredNode = node;
-                if (owner.platformEffect == null) owner.platformEffect = effect(owner.radius, owner.radius);
+                if (owner.platformEffect == null) {
+                    android.graphics.RenderEffect blur = android.graphics.RenderEffect.createBlurEffect(
+                            owner.radius, owner.radius, Shader.TileMode.CLAMP);
+                    android.graphics.ColorMatrix cm = new android.graphics.ColorMatrix();
+                    cm.setSaturation(1.12f);
+                    owner.platformEffect = android.graphics.RenderEffect.createChainEffect(
+                            android.graphics.RenderEffect.createColorFilterEffect(
+                                    new android.graphics.ColorMatrixColorFilter(cm)),
+                            blur);
+                }
                 node.setRenderEffect((android.graphics.RenderEffect) owner.platformEffect);
                 owner.dirty = true;
             }

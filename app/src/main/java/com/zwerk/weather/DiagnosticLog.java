@@ -17,7 +17,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 final class DiagnosticLog {
-    enum Area { APP, WEATHER, OPEN_METEO, PRECIPITATION, OPTIONAL, RADAR, MAP, WIDGET }
+    enum Area { APP, WEATHER, OPEN_METEO, OPEN_WEATHER, PRECIPITATION, OPTIONAL, RADAR, MAP, WIDGET }
     enum Event {
         STARTED, REQUEST_LIMIT, RETRY, CACHE_HIT, CACHE_FALLBACK, INVALID_RESPONSE,
         WIDGET_UPDATE, WIDGET_RESIZE, REFRESH_STARTED, REFRESH_SUCCEEDED, REFRESH_PENDING,
@@ -146,9 +146,9 @@ final class DiagnosticLog {
                 .append("Widget background access confirmed by user: ")
                 .append(WidgetBackgroundAccess.preferences(context)
                         .getBoolean(WidgetBackgroundAccess.PREF_CONFIRMED, false)).append("\n")
-                .append("Weather provider: ").append(OpenMeteoConfig.isOpenMeteo(context) ? "Open-Meteo" : "Google")
-                .append("\nPrecipitation provider: ").append(OpenMeteoConfig.OPEN_METEO.equals(
-                        OpenMeteoConfig.precipitationProvider(context)) ? "Open-Meteo" : "Google")
+                .append("Weather provider: ").append(OpenMeteoConfig.providerLabel(OpenMeteoConfig.provider(context)))
+                .append("\nPrecipitation provider: ").append(OpenMeteoConfig.providerLabel(
+                        OpenMeteoConfig.precipitationProvider(context)))
                 .append("\n\nAPI keys, URLs, response bodies and locations are not recorded.\n")
                 .append("Times are UTC. Logs rotate at 128 KiB per file; two files are retained.\n");
         if (!flushed) report.append("Some queued events may not yet be included.\n");

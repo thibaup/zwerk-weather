@@ -1,5 +1,6 @@
 package com.zwerk.weather;
 
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -20,6 +21,7 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.ViewConfiguration;
 import android.view.View;
+import android.view.animation.PathInterpolator;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -72,7 +74,7 @@ abstract class ForecastViewsActivity extends WeatherInteractionViewsActivity {
             bindings.clear();
             charts.clear();
             hourlyCharts.clear();
-            updatePreviewSubtitle();
+            updateLocationAccessibility();
         }
 
         SceneSpec currentScene() {
@@ -120,7 +122,7 @@ abstract class ForecastViewsActivity extends WeatherInteractionViewsActivity {
             previewUvIndex = uvIndex;
             previewUvDaily = dailyUv;
             previewWeather = weather;
-            updatePreviewSubtitle();
+            updateLocationAccessibility();
             refreshSelectionVisuals();
             onForecastPreviewChanged();
             if (skyLayout != null) skyLayout.setScene(scene);
@@ -140,7 +142,7 @@ abstract class ForecastViewsActivity extends WeatherInteractionViewsActivity {
             previewUvIndex = -1;
             previewUvDaily = false;
             previewWeather = null;
-            updatePreviewSubtitle();
+            updateLocationAccessibility();
             refreshSelectionVisuals();
             onForecastPreviewChanged();
             if (skyLayout != null) skyLayout.setScene(currentScene);
@@ -230,22 +232,16 @@ abstract class ForecastViewsActivity extends WeatherInteractionViewsActivity {
 
     void onForecastPreviewChanged() { }
 
-    void updatePreviewSubtitle() {
-        if (previewSubtitle == null || locationArea == null) return;
+    void updateLocationAccessibility() {
+        if (locationArea == null) return;
         String locationDescription = forecastLocationName()
                 + (usingDeviceLocation ? ". " + UiTranslations.text(this, "Device location") : "");
         if (forecastPreview.isPreviewing()) {
-            String text = UiTranslations.text(this, forecastPreview.previewLabel)
-                    + " · " + UiTranslations.text(this, forecastPreview.previewScene.condition)
-                    + " · " + UiTranslations.text(this, "Back to now");
-            previewSubtitle.setText(text);
-            previewSubtitle.setVisibility(View.VISIBLE);
-            locationArea.setContentDescription(
-                    locationDescription + ". " + text
-                            + ". Tap to restore current weather. Swipe left or right to switch saved locations.");
+            String previewDescription = UiTranslations.text(this, forecastPreview.previewLabel)
+                    + " · " + UiTranslations.text(this, forecastPreview.previewScene.condition);
+            locationArea.setContentDescription(locationDescription + ". " + previewDescription
+                    + ". Tap to restore current weather. Swipe left or right to switch saved locations.");
         } else {
-            previewSubtitle.setText("");
-            previewSubtitle.setVisibility(View.GONE);
             locationArea.setContentDescription(locationDescription
                     + ". Current forecast location. Swipe left or right to switch saved locations.");
         }
@@ -328,28 +324,26 @@ abstract class ForecastViewsActivity extends WeatherInteractionViewsActivity {
         private final android.text.TextPaint textPaint = new android.text.TextPaint(Paint.ANTI_ALIAS_FLAG);
         private final Typeface normalTypeface = Typeface.create("sans-serif", Typeface.NORMAL);
         private final Typeface mediumTypeface = Typeface.create("sans-serif-medium", Typeface.NORMAL);
-        private final Paint linePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint dotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint disclosurePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint gridPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF drawBounds = new RectF();
-        private final Path smoothLinePath = new Path();
+        private final CombinedForecastWidgetChart.DrawScratch chartScratch =
+                new CombinedForecastWidgetChart.DrawScratch();
+        private float revealProgress = 1f;
+        private ValueAnimator revealAnimator;
         // Reuse drawing buffers for yesterday and up to ten forecast days.
         private final Integer[] highs = new Integer[MAX_FORECAST_DAYS + 1];
         private final Integer[] lows = new Integer[MAX_FORECAST_DAYS + 1];
-        private final int[] pops = new int[MAX_FORECAST_DAYS + 1];
         private final double[] amountsMm = new double[MAX_FORECAST_DAYS + 1];
         private final float[] highX = new float[MAX_FORECAST_DAYS + 1];
         private final float[] highY = new float[MAX_FORECAST_DAYS + 1];
-        private final float[] lowX = new float[MAX_FORECAST_DAYS + 1];
         private final float[] lowY = new float[MAX_FORECAST_DAYS + 1];
         private final float[] precipFractions = new float[MAX_FORECAST_DAYS + 1];
         private Locale cachedLocale;
         private DateTimeFormatter weekdayFormatter;
         private DateTimeFormatter dateFormatter;
-        private boolean combinedMode;
         private boolean useInches;
-        private String precipitationStyle = CombinedForecastData.PRECIP_STYLE_LINE;
         private float downX;
         private float downY;
         private boolean moved;
@@ -385,45 +379,14 @@ abstract class ForecastViewsActivity extends WeatherInteractionViewsActivity {
         }
 
         private int effectiveDesiredHeight() {
-            return Math.max(dp(combinedMode ? 250 : 290), requestedHeight);
-        }
-
-        private static String normalizeChartPrecipitationStyle(String style) {
-            if (style == null || style.trim().isEmpty()) {
-                return CombinedForecastData.PRECIP_STYLE_LINE;
-            }
-            return CombinedForecastData.normalizePrecipitationStyle(style);
-        }
-
-        void setCombinedMode(boolean enabled, String precipitationStyle) {
-            String normalized = normalizeChartPrecipitationStyle(precipitationStyle);
-            boolean modeChanged = combinedMode != enabled;
-            boolean styleChanged = !normalized.equals(this.precipitationStyle);
-            if (!modeChanged && !styleChanged) return;
-            combinedMode = enabled;
-            this.precipitationStyle = normalized;
-            if (modeChanged) {
-                setMinimumHeight(effectiveDesiredHeight());
-                setContentDescription(chartAccessibilityDescription());
-                requestLayout();
-            }
-            invalidate();
-        }
-
-        void setPrecipitationStyle(String precipitationStyle) {
-            String normalized = normalizeChartPrecipitationStyle(precipitationStyle);
-            if (normalized.equals(this.precipitationStyle)) return;
-            this.precipitationStyle = normalized;
-            if (combinedMode) invalidate();
+            return Math.max(dp(250), requestedHeight);
         }
 
         void setUseInches(boolean inches) {
             if (useInches == inches) return;
             useInches = inches;
-            if (combinedMode) {
-                setContentDescription(chartAccessibilityDescription());
-                invalidate();
-            }
+            setContentDescription(chartAccessibilityDescription());
+            invalidate();
         }
 
         private void ensureDateFormatters() {
@@ -562,6 +525,37 @@ abstract class ForecastViewsActivity extends WeatherInteractionViewsActivity {
             invalidate();
         }
 
+        void playRevealAnimation(boolean animated) {
+            if (revealAnimator != null) {
+                revealAnimator.cancel();
+                revealAnimator = null;
+            }
+            if (!animated) {
+                revealProgress = 1f;
+                invalidate();
+                return;
+            }
+            revealProgress = 0f;
+            invalidate();
+            revealAnimator = ValueAnimator.ofFloat(0f, 1f);
+            revealAnimator.setDuration(520L);
+            revealAnimator.setInterpolator(new PathInterpolator(0.22f, 1f, 0.36f, 1f));
+            AnimationPace.paceAnimator(getContext(), revealAnimator, this, anim -> {
+                revealProgress = (float) anim.getAnimatedValue();
+                invalidate();
+            });
+            revealAnimator.start();
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            if (revealAnimator != null) {
+                revealAnimator.cancel();
+                revealAnimator = null;
+            }
+            super.onDetachedFromWindow();
+        }
+
         @Override
         public boolean onKeyDown(int keyCode, KeyEvent event) {
             int count = columnCount();
@@ -608,167 +602,9 @@ abstract class ForecastViewsActivity extends WeatherInteractionViewsActivity {
                         getWidth() / 2f, getHeight() / 2f, textPaint);
                 return;
             }
-            if (combinedMode) {
-                drawCombined(canvas, n);
-                return;
-            }
-            textPaint.clearShadowLayer();
-
             float width = getWidth();
             float height = getHeight();
             float cell = width / Math.max(1, n);
-
-            if (previewDay >= 0 && previewDay < n) {
-                dotPaint.setStyle(Paint.Style.FILL);
-                dotPaint.setColor(Color.argb(25, 255, 255, 255));
-                float left = previewDay * cell + dp(3);
-                float right = (previewDay + 1) * cell - dp(3);
-                drawBounds.set(left, dp(3), right, height - dp(3));
-                canvas.drawRoundRect(drawBounds, dp(16), dp(16), dotPaint);
-            }
-            if (hasFocus() && cursorDay >= 0 && cursorDay < n) {
-                dotPaint.setStyle(Paint.Style.FILL);
-                dotPaint.setColor(Color.argb(14, 255, 255, 255));
-                float left = cursorDay * cell + dp(6);
-                float right = (cursorDay + 1) * cell - dp(6);
-                drawBounds.set(left, dp(6), right, height - dp(6));
-                canvas.drawRoundRect(drawBounds, dp(14), dp(14), dotPaint);
-            }
-
-            int highMin = Integer.MAX_VALUE;
-            int highMax = Integer.MIN_VALUE;
-            int lowMin = Integer.MAX_VALUE;
-            int lowMax = Integer.MIN_VALUE;
-
-            for (int i = 0; i < n; i++) {
-                int index = dayIndex(i);
-                JSONObject day = forecastDay(index);
-                highs[i] = index < 0 ? yesterday.high()
-                        : degreesOrNull(day == null ? null : day.optJSONObject("maxTemperature"));
-                lows[i] = index < 0 ? yesterday.low()
-                        : degreesOrNull(day == null ? null : day.optJSONObject("minTemperature"));
-                pops[i] = dayProbability(day);
-                if (highs[i] != null) {
-                    highMin = Math.min(highMin, highs[i]);
-                    highMax = Math.max(highMax, highs[i]);
-                }
-                if (lows[i] != null) {
-                    lowMin = Math.min(lowMin, lows[i]);
-                    lowMax = Math.max(lowMax, lows[i]);
-                }
-            }
-            if (highMin == Integer.MAX_VALUE) { highMin = 0; highMax = 1; }
-            if (lowMin == Integer.MAX_VALUE) { lowMin = 0; lowMax = 1; }
-            if (highMin == highMax) highMax = highMin + 1;
-            if (lowMin == lowMax) lowMax = lowMin + 1;
-
-            float dayY = dp(22);
-            float dateY = dp(46);
-            float iconY = dp(82);
-            float highTop = dp(126);
-            float highBottom = dp(174);
-            float lowTop = dp(205);
-            float lowBottom = dp(246);
-            float rainTop = Math.max(lowBottom + dp(32), height - dp(48));
-            float rainBase = height - dp(7);
-
-            for (int i = 0; i < n; i++) {
-                int index = dayIndex(i);
-                JSONObject day = forecastDay(index);
-                float x = cell * (i + 0.5f);
-
-                textPaint.setTypeface(mediumTypeface);
-                textPaint.setTextAlign(Paint.Align.CENTER);
-                textPaint.setColor(WHITE);
-                textPaint.setTextSize(dp(13));
-                canvas.drawText(fitLabel(columnLabel(index, day), cell - dp(8)), x, dayY, textPaint);
-
-                textPaint.setTypeface(normalTypeface);
-                textPaint.setColor(SOFT_WHITE);
-                textPaint.setTextSize(dp(10));
-                String date = fitLabel(columnDate(index, day), cell - dp(40));
-                float dateWidth = textPaint.measureText(date);
-                float dateLeft = x - (dateWidth + dp(16)) / 2f;
-                boolean expanded = i == expandedDay;
-                disclosurePaint.setStyle(Paint.Style.FILL);
-                disclosurePaint.setColor(Color.argb(expanded ? 34 : 20, 255, 255, 255));
-                canvas.drawRoundRect(dateLeft - dp(9), dp(29),
-                        dateLeft + dateWidth + dp(25), dp(55), dp(13), dp(13), disclosurePaint);
-                disclosurePaint.setStyle(Paint.Style.STROKE);
-                disclosurePaint.setStrokeWidth(dp(.7f));
-                disclosurePaint.setColor(Color.argb(expanded ? 90 : 48, 255, 255, 255));
-                canvas.drawRoundRect(dateLeft - dp(9), dp(29),
-                        dateLeft + dateWidth + dp(25), dp(55), dp(13), dp(13), disclosurePaint);
-                textPaint.setTextAlign(Paint.Align.LEFT);
-                canvas.drawText(date, dateLeft, dateY, textPaint);
-                ForecastDisclosureView.drawChevron(canvas, dateLeft + dateWidth + dp(11), dp(42),
-                        expanded, getResources().getDisplayMetrics().density, disclosurePaint);
-
-                JSONObject weather = index < 0 ? yesterday.representativeHour()
-                        : day == null ? null : day.optJSONObject("daytimeForecast");
-                if (index >= 0 || weather != null) {
-                    drawWeatherGlyph(canvas, SceneSpec.glyphCondition(weather),
-                            index >= 0 || safeBoolean(weather, "isDaytime", true), x, iconY, dp(34));
-                }
-
-                highX[i] = lowX[i] = x;
-                highY[i] = mapTemp(highs[i], highMin, highMax, highTop, highBottom);
-                lowY[i] = mapTemp(lows[i], lowMin, lowMax, lowTop, lowBottom);
-            }
-
-            linePaint.setStyle(Paint.Style.STROKE);
-            linePaint.setStrokeWidth(dp(2.1f));
-            linePaint.setStrokeCap(Paint.Cap.ROUND);
-            linePaint.setStrokeJoin(Paint.Join.ROUND);
-            linePaint.setColor(Color.argb(205, 242, 246, 255));
-            drawSmoothLine(canvas, highX, highY, highs, n, linePaint);
-            linePaint.setColor(Color.argb(155, 207, 224, 248));
-            drawSmoothLine(canvas, lowX, lowY, lows, n, linePaint);
-
-            textPaint.setTypeface(mediumTypeface);
-            textPaint.setTextAlign(Paint.Align.CENTER);
-            textPaint.setTextSize(dp(16));
-            textPaint.setColor(WHITE);
-            dotPaint.setStyle(Paint.Style.FILL);
-            dotPaint.setColor(WHITE);
-
-            for (int i = 0; i < n; i++) {
-                if (highs[i] != null) {
-                    canvas.drawCircle(highX[i], highY[i], dp(3.2f), dotPaint);
-                    canvas.drawText(highs[i] + "°", highX[i], highY[i] - dp(10), textPaint);
-                }
-                if (lows[i] != null) {
-                    canvas.drawCircle(lowX[i], lowY[i], dp(3.2f), dotPaint);
-                    canvas.drawText(lows[i] + "°", lowX[i], lowY[i] + dp(22), textPaint);
-                }
-            }
-
-            // Missing probability stays unavailable.
-            textPaint.setTypeface(mediumTypeface);
-            textPaint.setTextSize(dp(10));
-            textPaint.setColor(ACCENT_BLUE);
-            dotPaint.setColor(Color.argb(165, 176, 226, 255));
-            float maxBarHeight = Math.max(dp(10), rainBase - rainTop - dp(12));
-            float barWidth = Math.min(dp(22), cell * 0.30f);
-            for (int i = 0; i < n; i++) {
-                float x = cell * (i + 0.5f);
-                int p = pops[i];
-                String label = dayIndex(i) < 0 ? (historyStatus == null ? "—" : historyStatus)
-                        : p < 0 ? "—" : p + "%";
-                canvas.drawText(fitLabel(label, cell - dp(8)), x, rainTop + dp(9), textPaint);
-                if (p >= 0) {
-                    float h = p == 0 ? dp(2) : Math.max(dp(3), maxBarHeight * (p / 100f));
-                    drawBounds.set(x - barWidth / 2f, rainBase - h, x + barWidth / 2f, rainBase);
-                    canvas.drawRoundRect(drawBounds, dp(4), dp(4), dotPaint);
-                }
-            }
-        }
-
-        private void drawCombined(Canvas canvas, int n) {
-            float width = getWidth();
-            float height = getHeight();
-            float cell = width / Math.max(1, n);
-            boolean inches = useInches;
 
             textPaint.clearShadowLayer();
             if (previewDay >= 0 && previewDay < n) {
@@ -788,9 +624,6 @@ abstract class ForecastViewsActivity extends WeatherInteractionViewsActivity {
 
             int tempMin = Integer.MAX_VALUE;
             int tempMax = Integer.MIN_VALUE;
-            boolean hasAmount = false;
-            boolean hasProbability = false;
-            double peakMm = 0d;
 
             for (int i = 0; i < n; i++) {
                 int index = dayIndex(i);
@@ -799,7 +632,6 @@ abstract class ForecastViewsActivity extends WeatherInteractionViewsActivity {
                         : degreesOrNull(day == null ? null : day.optJSONObject("maxTemperature"));
                 lows[i] = index < 0 ? yesterday.low()
                         : degreesOrNull(day == null ? null : day.optJSONObject("minTemperature"));
-                pops[i] = dayProbability(day);
                 amountsMm[i] = index < 0 ? Double.NaN : dayPrecipitationMm(day);
                 if (highs[i] != null) {
                     tempMin = Math.min(tempMin, highs[i]);
@@ -809,19 +641,11 @@ abstract class ForecastViewsActivity extends WeatherInteractionViewsActivity {
                     tempMin = Math.min(tempMin, lows[i]);
                     tempMax = Math.max(tempMax, lows[i]);
                 }
-                if (Double.isFinite(amountsMm[i]) && amountsMm[i] >= 0d) {
-                    hasAmount = true;
-                    peakMm = Math.max(peakMm, amountsMm[i]);
-                }
-                if (pops[i] >= 0) {
-                    hasProbability = true;
-                }
             }
             if (tempMin == Integer.MAX_VALUE) { tempMin = 0; tempMax = 1; }
             if (tempMin == tempMax) tempMax = tempMin + 1;
 
-            double scaleMax = hasAmount
-                    ? CombinedForecastData.dailyRainScaleMax(peakMm, inches) : 100d;
+            fillPrecipitationFractions(n);
 
             float dayY = dp(20);
             float dateY = dp(44);
@@ -836,7 +660,7 @@ abstract class ForecastViewsActivity extends WeatherInteractionViewsActivity {
                 int index = dayIndex(i);
                 JSONObject day = forecastDay(index);
                 float x = cell * (i + 0.5f);
-                highX[i] = lowX[i] = x;
+                highX[i] = x;
 
                 textPaint.setTypeface(mediumTypeface);
                 textPaint.setTextAlign(Paint.Align.CENTER);
@@ -862,8 +686,14 @@ abstract class ForecastViewsActivity extends WeatherInteractionViewsActivity {
                         dateLeft + dateWidth + dp(24), dp(53), dp(12), dp(12), disclosurePaint);
                 textPaint.setTextAlign(Paint.Align.LEFT);
                 canvas.drawText(date, dateLeft, dateY, textPaint);
-                ForecastDisclosureView.drawChevron(canvas, dateLeft + dateWidth + dp(10), dp(41),
-                        expanded, getResources().getDisplayMetrics().density, disclosurePaint);
+                float chevronX = dateLeft + dateWidth + dp(10);
+                float chevronY = dp(41);
+                int chevronState = canvas.save();
+                canvas.rotate(getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? 90f : -90f,
+                        chevronX, chevronY);
+                ForecastDisclosureView.drawChevron(canvas, chevronX, chevronY, false,
+                        getResources().getDisplayMetrics().density, disclosurePaint);
+                canvas.restoreToCount(chevronState);
 
                 String conditionType = index < 0
                         ? (yesterday.representativeHour() == null ? ""
@@ -879,17 +709,6 @@ abstract class ForecastViewsActivity extends WeatherInteractionViewsActivity {
                         highs[i], tempMin, tempMax, tempTop, tempBottom);
                 lowY[i] = CombinedForecastWidgetChart.mapTemperature(
                         lows[i], tempMin, tempMax, tempTop, tempBottom);
-                if (hasAmount) {
-                    if (Double.isFinite(amountsMm[i]) && amountsMm[i] >= 0d) {
-                        double display = CombinedForecastData.toDisplayAmount(amountsMm[i], inches);
-                        precipFractions[i] = (float) Math.max(0d, Math.min(1d, display / scaleMax));
-                    } else {
-                        precipFractions[i] = Float.NaN;
-                    }
-                } else {
-                    precipFractions[i] = pops[i] >= 0
-                            ? Math.max(0f, Math.min(1f, pops[i] / 100f)) : Float.NaN;
-                }
             }
 
             // Subtle glass guide lines inside the unified plot area.
@@ -901,33 +720,25 @@ abstract class ForecastViewsActivity extends WeatherInteractionViewsActivity {
             gridPaint.setColor(Color.argb(75, 224, 243, 255));
             canvas.drawLine(dp(4), plotBottom, width - dp(4), plotBottom, gridPaint);
 
-            // Overlapping blue precipitation layer (thin line or columns) behind temperatures.
-            float precipTop = plotBottom - plotHeight * 0.65f;
-            float density = getResources().getDisplayMetrics().density;
-            if (CombinedForecastData.PRECIP_STYLE_LINE.equals(precipitationStyle)) {
-                CombinedForecastWidgetChart.drawPrecipitationLine(
-                        canvas, highX, precipFractions, n, precipTop, plotBottom,
-                        Math.max(1f, density * 1.25f), 0f);
-            } else {
-                float barWidth = Math.min(dp(22), cell * 0.30f);
-                CombinedForecastWidgetChart.drawPrecipitationColumns(
-                        canvas, highX, precipFractions, n, precipTop, plotBottom, barWidth, dp(4));
+            int curveClip = canvas.save();
+            if (revealProgress < 0.999f) {
+                canvas.clipRect(0f, 0f, width * revealProgress, height);
             }
 
-            if (hasAmount || hasProbability) {
-                textPaint.setTypeface(normalTypeface);
-                textPaint.setTextAlign(Paint.Align.LEFT);
-                textPaint.setTextSize(dp(9));
-                textPaint.setColor(Color.argb(115, 176, 226, 255));
-                String scaleCaption = CombinedForecastData.scaleLabel(scaleMax, !hasAmount, inches);
-                canvas.drawText(scaleCaption, dp(6), Math.max(plotTop + dp(10), precipTop - dp(3)), textPaint);
-            }
+            // Plot precipitation below the temperature curves.
+            float precipTop = plotBottom - plotHeight * 0.65f;
+            float density = getResources().getDisplayMetrics().density;
+            CombinedForecastWidgetChart.drawPrecipitationLine(
+                    canvas, highX, precipFractions, n, precipTop, plotBottom,
+                    Math.max(1f, density * 1.25f), 0f, chartScratch);
 
             // High and low temperature curves on top, matching original ForecastChartView styling.
             CombinedForecastWidgetChart.drawTemperatureCurve(
-                    canvas, highX, highY, highs, n, Color.argb(205, 242, 246, 255), dp(2.1f));
+                    canvas, highX, highY, highs, n, Color.argb(205, 242, 246, 255), dp(2.1f),
+                    chartScratch);
             CombinedForecastWidgetChart.drawTemperatureCurve(
-                    canvas, highX, lowY, lows, n, Color.argb(155, 207, 224, 248), dp(2.1f));
+                    canvas, highX, lowY, lows, n, Color.argb(155, 207, 224, 248), dp(2.1f),
+                    chartScratch);
 
             textPaint.clearShadowLayer();
             textPaint.setTypeface(mediumTypeface);
@@ -936,23 +747,35 @@ abstract class ForecastViewsActivity extends WeatherInteractionViewsActivity {
             textPaint.setColor(WHITE);
             dotPaint.setStyle(Paint.Style.FILL);
             dotPaint.setColor(WHITE);
+            float minHighLabelY = plotTop + dp(14);
+            float maxLowLabelY = plotBottom - dp(4);
+            float minLabelSeparation = dp(20);
             for (int i = 0; i < n; i++) {
                 float highLabelY = Float.NaN;
                 if (highs[i] != null) {
                     canvas.drawCircle(highX[i], highY[i], dp(3.2f), dotPaint);
-                    highLabelY = Math.max(plotTop + dp(16), highY[i] - dp(10));
+                    highLabelY = Math.max(minHighLabelY, highY[i] - dp(10));
+                }
+                float lowLabelY = Float.NaN;
+                if (lows[i] != null) {
+                    canvas.drawCircle(highX[i], lowY[i], dp(3.2f), dotPaint);
+                    lowLabelY = Math.min(maxLowLabelY, lowY[i] + dp(22));
+                    if (!Float.isNaN(highLabelY) && lowLabelY - highLabelY < minLabelSeparation) {
+                        lowLabelY = Math.min(maxLowLabelY, highLabelY + minLabelSeparation);
+                        if (lowLabelY - highLabelY < minLabelSeparation) {
+                            highLabelY = Math.max(minHighLabelY, lowLabelY - minLabelSeparation);
+                        }
+                    }
+                }
+                if (highs[i] != null) {
                     canvas.drawText(highs[i] + "°", highX[i], highLabelY, textPaint);
                 }
                 if (lows[i] != null) {
-                    canvas.drawCircle(highX[i], lowY[i], dp(3.2f), dotPaint);
-                    float lowLabelY = lowY[i] + dp(22);
-                    if (!Float.isNaN(highLabelY)) {
-                        lowLabelY = Math.max(lowLabelY, highLabelY + dp(20));
-                    }
-                    lowLabelY = Math.min(plotBottom - dp(4), lowLabelY);
                     canvas.drawText(lows[i] + "°", highX[i], lowLabelY, textPaint);
                 }
             }
+
+            canvas.restoreToCount(curveClip);
 
             // Single-line per-day precipitation readout below baseline, matching original style.
             float lineY = plotBottom + dp(17);
@@ -962,26 +785,32 @@ abstract class ForecastViewsActivity extends WeatherInteractionViewsActivity {
             textPaint.setColor(ACCENT_BLUE);
             for (int i = 0; i < n; i++) {
                 float x = highX[i];
-                if (dayIndex(i) < 0) {
-                    canvas.drawText(fitLabel(historyStatus == null ? "—" : historyStatus, cell - dp(8)),
-                            x, lineY, textPaint);
-                    continue;
-                }
-                boolean finiteMm = Double.isFinite(amountsMm[i]) && amountsMm[i] >= 0d;
-                boolean wet = finiteMm && amountsMm[i] > 0d;
-                int p = pops[i];
-                String label;
-                if (wet) {
-                    label = CombinedForecastData.formatAmount(
-                            CombinedForecastData.toDisplayAmount(amountsMm[i], inches),
-                            inches, true);
-                } else if (p > 0) {
-                    label = p + "%";
-                } else {
-                    label = p == 0 ? "0%" : "—";
-                }
+                String label = dayIndex(i) < 0 ? (historyStatus == null ? "—" : historyStatus)
+                        : formatPrecipitationAmount(amountsMm[i]);
                 canvas.drawText(fitLabel(label, cell - dp(6)), x, lineY, textPaint);
             }
+        }
+
+        private void fillPrecipitationFractions(int count) {
+            double peakMm = 0d;
+            for (int i = 0; i < count; i++) {
+                if (Double.isFinite(amountsMm[i])) peakMm = Math.max(peakMm, amountsMm[i]);
+            }
+            double scaleMax = CombinedForecastData.dailyRainScaleMax(peakMm, useInches);
+            for (int i = 0; i < count; i++) {
+                double amount = amountsMm[i];
+                if (Double.isFinite(amount) && amount >= 0d) {
+                    double display = CombinedForecastData.toDisplayAmount(amount, useInches);
+                    precipFractions[i] = (float) Math.min(1d, display / scaleMax);
+                } else {
+                    precipFractions[i] = Float.NaN;
+                }
+            }
+        }
+
+        private String formatPrecipitationAmount(double millimeters) {
+            return CombinedForecastData.formatAmount(
+                    CombinedForecastData.toDisplayAmount(millimeters, useInches), useInches, true);
         }
 
         private String fitLabel(String label, float maxWidth) {
@@ -990,45 +819,13 @@ abstract class ForecastViewsActivity extends WeatherInteractionViewsActivity {
                     android.text.TextUtils.TruncateAt.END).toString();
         }
 
-        private float mapTemp(Integer value, int min, int max, float top, float bottom) {
-            if (value == null) return (top + bottom) / 2f;
-            float normalized = (value - min) / (float) (max - min);
-            return bottom - normalized * (bottom - top);
-        }
-
-        private void drawSmoothLine(Canvas canvas, float[] xs, float[] ys,
-                Integer[] values, int count, Paint paint) {
-            smoothLinePath.reset();
-            boolean drawing = false;
-            int previous = -1;
-            for (int i = 0; i < count; i++) {
-                if (values[i] == null) {
-                    if (drawing) canvas.drawPath(smoothLinePath, paint);
-                    smoothLinePath.reset();
-                    drawing = false;
-                    previous = -1;
-                    continue;
-                }
-                if (!drawing) {
-                    smoothLinePath.moveTo(xs[i], ys[i]);
-                    drawing = true;
-                } else {
-                    float mid = (xs[previous] + xs[i]) / 2f;
-                    smoothLinePath.cubicTo(mid, ys[previous], mid, ys[i], xs[i], ys[i]);
-                }
-                previous = i;
-            }
-            if (drawing) canvas.drawPath(smoothLinePath, paint);
-        }
-
         private String chartAccessibilityDescription() {
             int count = columnCount();
             Context context = getContext();
             if (count == 0) return UiTranslations.text(context, "Daily forecast unavailable");
             StringBuilder out = new StringBuilder(UiTranslations.text(
-                    context, combinedMode ? "Combined forecast" : "Multi-day forecast"));
+                    context, "Multi-day forecast"));
             out.append(". ");
-            boolean inches = useInches;
             for (int i = 0; i < count; i++) {
                 int index = dayIndex(i);
                 JSONObject day = forecastDay(index);
@@ -1041,13 +838,10 @@ abstract class ForecastViewsActivity extends WeatherInteractionViewsActivity {
                 String condition = index < 0
                         ? description(yesterday.representativeHour()) : sceneForForecastDay(day, index).condition;
                 if (i > 0) out.append("; ");
-                out.append(dailyRowDescription(label, condition, high, low, dayProbability(day)));
-                if (combinedMode) {
-                    double mm = index < 0 ? Double.NaN : dayPrecipitationMm(day);
-                    if (Double.isFinite(mm) && mm >= 0d) {
-                        out.append(", ").append(CombinedForecastData.formatAmount(
-                                CombinedForecastData.toDisplayAmount(mm, inches), inches, true));
-                    }
+                out.append(dailyRowDescription(label, condition, high, low, -1));
+                double mm = index < 0 ? Double.NaN : dayPrecipitationMm(day);
+                if (Double.isFinite(mm) && mm >= 0d) {
+                    out.append(", ").append(formatPrecipitationAmount(mm));
                 }
             }
             out.append(". ").append(UiTranslations.text(context,
@@ -1096,6 +890,7 @@ abstract class ForecastViewsActivity extends WeatherInteractionViewsActivity {
         private long baseUptime;
         private Instant frozenCurrent;
         private boolean animationRunning;
+        private final Runnable tick = this::invalidate;
 
         SunTrackView(
                 Context context,
@@ -1130,6 +925,7 @@ abstract class ForecastViewsActivity extends WeatherInteractionViewsActivity {
             if (!running) {
                 frozenCurrent = displayCurrent();
                 animationRunning = false;
+                removeCallbacks(tick);
                 invalidate();
                 return;
             }
@@ -1201,7 +997,14 @@ abstract class ForecastViewsActivity extends WeatherInteractionViewsActivity {
                 canvas.drawBitmap(marker, markerSource, markerBounds, markerPaint);
             }
 
-            if (animationRunning) postInvalidateDelayed(30_000L);
+            removeCallbacks(tick);
+            if (animationRunning && isAttachedToWindow()) postDelayed(tick, 30_000L);
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            removeCallbacks(tick);
+            super.onDetachedFromWindow();
         }
     }
 
@@ -1344,7 +1147,7 @@ abstract class ForecastViewsActivity extends WeatherInteractionViewsActivity {
                         p.setColor(Color.argb(205, 50, 81, 126));
                         phasePath.reset();
                         phasePath.addCircle(cx, cy, r, Path.Direction.CW);
-                        float shadowDirection = waxing ? -1f : 1f;
+                        float shadowDirection = waxing ? 1f : -1f;
                         phaseCutoutPath.reset();
                         phaseCutoutPath.addCircle(
                                 cx + shadowDirection * r * 0.58f,

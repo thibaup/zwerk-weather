@@ -37,7 +37,7 @@ final class WidgetConfiguration {
 
     WidgetConfiguration(String cityId, int textScalePercent, boolean showDetails, boolean showForecast) {
         this(cityId, textScalePercent, showDetails, showForecast,
-                CombinedForecastData.DEFAULT_WIDGET_DAYS, CombinedForecastData.PRECIP_STYLE_COLUMNS,
+                CombinedForecastData.DEFAULT_WIDGET_DAYS, CombinedForecastData.PRECIP_STYLE_LINE,
                 BG_APP_DEFAULT, TRANSPARENCY_APP_DEFAULT, GRADIENT_APP_DEFAULT,
                 WidgetBackground.DEFAULT_COLOUR);
     }
@@ -76,7 +76,7 @@ final class WidgetConfiguration {
                 prefs.getBoolean(id + ".details", true),
                 prefs.getBoolean(id + ".forecast", true),
                 prefs.getInt(id + ".days", CombinedForecastData.DEFAULT_WIDGET_DAYS),
-                prefs.getString(id + ".precip_style", CombinedForecastData.PRECIP_STYLE_COLUMNS),
+                prefs.getString(id + ".precip_style", CombinedForecastData.PRECIP_STYLE_LINE),
                 prefs.getString(id + ".bg_mode", BG_APP_DEFAULT),
                 prefs.getInt(id + ".bg_transparency", TRANSPARENCY_APP_DEFAULT),
                 prefs.getInt(id + ".bg_gradient", GRADIENT_APP_DEFAULT),

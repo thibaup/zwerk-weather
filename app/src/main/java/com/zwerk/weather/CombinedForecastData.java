@@ -130,8 +130,8 @@ final class CombinedForecastData {
     }
 
     static String normalizePrecipitationStyle(String style) {
-        return PRECIP_STYLE_LINE.equalsIgnoreCase(style == null ? "" : style.trim())
-                ? PRECIP_STYLE_LINE : PRECIP_STYLE_COLUMNS;
+        return PRECIP_STYLE_COLUMNS.equalsIgnoreCase(style == null ? "" : style.trim())
+                ? PRECIP_STYLE_COLUMNS : PRECIP_STYLE_LINE;
     }
 
     static CombinedForecastData fromWidgetTimeline(WeatherWidgetTimeline timeline, long now,
@@ -409,17 +409,6 @@ final class CombinedForecastData {
         if (display < 0.1d) return "<0.1" + unit;
         if (display >= 10d) return String.format(Locale.getDefault(), "%.0f", display) + unit;
         return String.format(Locale.getDefault(), "%.1f", display) + unit;
-    }
-
-    static String scaleLabel(double scaleMaxDisplay, boolean usingProbability, boolean fahrenheit) {
-        if (usingProbability) return "100%";
-        if (fahrenheit) {
-            return String.format(Locale.getDefault(), scaleMaxDisplay >= 1d ? "%.0f in" : "%.2f in", scaleMaxDisplay);
-        }
-        if (Math.abs(scaleMaxDisplay - Math.rint(scaleMaxDisplay)) < 1e-6) {
-            return Math.round(scaleMaxDisplay) + " mm";
-        }
-        return String.format(Locale.getDefault(), "%.1f mm", scaleMaxDisplay);
     }
 
     private static LocalDate parseIsoDate(String value) {

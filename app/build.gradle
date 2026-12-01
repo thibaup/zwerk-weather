@@ -6,6 +6,7 @@ plugins {
 // -PforceGenericHeaderBlur=true when comparing the portable implementation.
 def forceGenericHeaderBlur = project.findProperty("forceGenericHeaderBlur") == "true"
 def forceGenericRadarBlur = project.findProperty("forceGenericRadarBlur") == "true"
+def forecastWeatherDemo = project.findProperty("forecastWeatherDemo") == "true"
 
 android {
     namespace "com.zwerk.weather"
@@ -15,8 +16,8 @@ android {
         applicationId "com.zwerk.weather"
         minSdk 28
         targetSdk 36
-        versionCode 68
-        versionName "1.5.2"
+        versionCode 69
+        versionName "2.0.0"
         testInstrumentationRunner "com.zwerk.weather.SettingsWidgetRegression"
         buildConfigField "boolean", "FORCE_GENERIC_HEADER_BLUR", forceGenericHeaderBlur.toString()
         buildConfigField "boolean", "FORCE_GENERIC_RADAR_BLUR", forceGenericRadarBlur.toString()
@@ -36,9 +37,13 @@ android {
     buildTypes {
         debug {
             debuggable true
+            buildConfigField "boolean", "FORECAST_WEATHER_DEMO", forecastWeatherDemo.toString()
         }
         release {
-            minifyEnabled false
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
+            buildConfigField "boolean", "FORECAST_WEATHER_DEMO", "false"
         }
     }
 

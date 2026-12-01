@@ -93,6 +93,7 @@ final class GlassDialog {
         }
 
         dialog.setContentView(scroll);
+        ActivityChrome.trackDialog(activity, dialog);
         dialog.show();
 
         Window window = dialog.getWindow();
