@@ -30,15 +30,14 @@ Clear night skies, thunderstorms, snow, and opened forecast days with per-hour a
 
 ## Features
 
-- **Weather at a glance.** Current conditions, an hourly forecast, and useful details such as feels-like temperature, wind, humidity, UV, and visibility.
-- **Explore the forecast.** Switch between line and list views, expand a day, and open individual hours for more detail. Today opens at the current hour. With Google Weather, earlier hours appear in Today. Enable Show Yesterday in Settings to see available hours from the previous day.
-- **Plan around the rain.** See when rain is expected, plus precipitation amounts and rates over the next 2 or 6 hours.
-- **Follow the radar.** Pan, zoom, and play recent radar observations. The map automatically switches between light during the day and dark at night, with manual Light and Dark options too.
-- **Animated skies.** Day and night scenes change with the weather, including rain, snow, fog, and thunderstorms.
-- **Home-screen widgets.** Pick a compact 2×1, a 2×2 weather summary, a full overview, or a six-hour precipitation chart. Widgets adapt when resized. Set each widget’s city, text size, and visible details under Settings → Widgets.
-- **Make it yours.** Customize glass effects, transparency, units, time format, and card order. Save cities and choose from more than 20 languages.
-- **Extra weather details.** Optional air quality and pollen information, depending on your provider and location.
-- **Help troubleshoot issues.** Export a diagnostic report from Settings when something goes wrong.
+- **Overview & details:** Current conditions, an hourly strip, and cards for feels-like temperature, wind, humidity, UV, pressure, visibility, plus optional air quality and pollen (depending on your provider and location).
+- **Multi-day forecast:** Switch between a line chart and a day list, tap any day to inspect its hourly sheet, and tap through individual hours. Today starts at the current hour (with earlier hours shown on Google Weather, and an optional *Show Yesterday* toggle in Settings).
+- **Short-term rain:** 2-hour and 6-hour precipitation charts showing expected timing, amounts, and rain rates.
+- **Radar:** Pan, zoom, and play recent RainViewer observations with adjustable speed and opacity. The map switches between light and dark automatically for day and night, or you can pick one manually.
+- **Animated skies & tile effects:** Day and starry night backgrounds that react to clouds, fog, rain, snow, and thunderstorms, along with rain droplets and snow building up on cards and tiles. Settings includes FPS and render-detail options to tune performance and battery use.
+- **Widgets:** Compact 2×1, 2×2 summary, full overview, multi-day forecast, and 6-hour rain widgets that adapt when resized. Configure each widget's city, text size, background, and layout in *Settings → Widgets*.
+- **Weather sources:** Supports Open-Meteo (no API key needed for noncommercial use), Google Weather, and OpenWeather One Call 4.0, with support for saving multiple API keys per provider to switch automatically when a limit is hit.
+- **Customization:** Adjust glass transparency, units, time format, card order, saved cities, and choose from over 20 languages. If something goes wrong, you can export a diagnostic log from Settings.
 
 ## Getting started
 
