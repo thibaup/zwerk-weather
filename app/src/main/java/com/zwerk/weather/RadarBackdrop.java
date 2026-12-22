@@ -29,6 +29,8 @@ final class RadarBackdrop {
     private Bitmap bitmap;
     private Canvas bitmapCanvas;
     private Object filteredNode;
+    private Object layerBlur;
+    private boolean layersDisabled;
     private Object platformEffect;
     private Object nativeEffect;
     private boolean active;
@@ -89,7 +91,15 @@ final class RadarBackdrop {
                 break;
             }
         }
-        source.setBackdropCaptureEnabled(capture && !gpuDisabled && Build.VERSION.SDK_INT >= 31);
+        source.setBackdropCaptureEnabled(capture && (usesEffect() || usesLayers()));
+    }
+
+    private boolean usesEffect() {
+        return BlurTier.effect() && !gpuDisabled;
+    }
+
+    private boolean usesLayers() {
+        return BlurTier.layers() && !layersDisabled;
     }
 
     void release() {
@@ -107,6 +117,8 @@ final class RadarBackdrop {
     private void releaseCapture() {
         if (Build.VERSION.SDK_INT >= 31 && filteredNode != null) Api31.discard(filteredNode);
         filteredNode = null;
+        if (Build.VERSION.SDK_INT >= 29 && layerBlur != null) ((LayerBlur) layerBlur).release();
+        layerBlur = null;
         bitmapCanvas = null;
         bitmap = null;
         softwareBlur.release();
@@ -120,7 +132,7 @@ final class RadarBackdrop {
         int save = canvas.save();
         canvas.translate(sourceLocation[0] - ownerLocation[0], sourceLocation[1] - ownerLocation[1]);
         try {
-            if (Build.VERSION.SDK_INT >= 31 && canvas.isHardwareAccelerated() && !gpuDisabled) {
+            if (Build.VERSION.SDK_INT >= 31 && canvas.isHardwareAccelerated() && usesEffect()) {
                 try {
                     if (Api31.draw(this, canvas)) {
                         if (!platformLogged) {
@@ -135,10 +147,47 @@ final class RadarBackdrop {
                     updateCaptureRequirement();
                 }
             }
+            if (Build.VERSION.SDK_INT >= 29 && canvas.isHardwareAccelerated() && usesLayers()) {
+                try {
+                    if (drawLayers(canvas)) {
+                        if (!platformLogged) {
+                            platformLogged = true;
+                            Log.d("ZwerkWeather", "radar blur=layers");
+                        }
+                        return;
+                    }
+                } catch (RuntimeException | LinkageError | OutOfMemoryError unavailable) {
+                    layersDisabled = true;
+                    releaseCapture();
+                    updateCaptureRequirement();
+                }
+            }
             drawSoftware(canvas);
         } finally {
             canvas.restoreToCount(save);
         }
+    }
+
+    @androidx.annotation.RequiresApi(29)
+    private boolean drawLayers(Canvas canvas) {
+        Object published = source.publishedBackdrop();
+        if (!(published instanceof android.graphics.RenderNode)) return false;
+        int width = source.getWidth();
+        int height = source.getHeight();
+        LayerBlur blur = (LayerBlur) layerBlur;
+        if (blur == null) {
+            blur = new LayerBlur("ZwerkRadarBlur", 1.12f, 0.5f);
+            layerBlur = blur;
+        }
+        if (dirty || !blur.isRecorded(width, height)) {
+            LayerBlur.Source map = target -> ((android.graphics.RecordingCanvas) target)
+                    .drawRenderNode((android.graphics.RenderNode) published);
+            blur.record(width, height, BlurTier.sigmaForRadius(radius),
+                    source.contentScrollX(), source.contentScrollY(), map, map);
+            dirty = false;
+        }
+        blur.draw(canvas);
+        return true;
     }
 
     private void drawSoftware(Canvas canvas) {
@@ -155,7 +204,8 @@ final class RadarBackdrop {
                 bitmapCanvas.scale(width / (float) source.getWidth(), height / (float) source.getHeight());
                 source.drawSoftwareBackdrop(bitmapCanvas);
                 bitmapCanvas.restoreToCount(save);
-                softwareBlur.apply(bitmap, radius * width / source.getWidth(), radius * height / source.getHeight());
+                float sigma = BlurTier.sigmaForRadius(radius);
+                softwareBlur.apply(bitmap, sigma * width / source.getWidth(), sigma * height / source.getHeight());
                 dirty = false;
             }
             bitmapDestination.set(0, 0, source.getWidth(), source.getHeight());
@@ -191,7 +241,7 @@ final class RadarBackdrop {
         void updateNativeEffect() {
             boolean eligible = active && radius > 0f && Build.VERSION.SDK_INT >= 31
                     && owner.isAttachedToWindow() && owner.isHardwareAccelerated()
-                    && !BuildConfig.FORCE_GENERIC_RADAR_BLUR && !oemDisabled;
+                    && !BuildConfig.FORCE_GENERIC_RADAR_BLUR && BlurTier.oem() && !oemDisabled;
             if (oem && eligible && appliedEffect == nativeEffect) return;
             if (oem) OemBackdropBlur.clear(owner);
             oem = false;

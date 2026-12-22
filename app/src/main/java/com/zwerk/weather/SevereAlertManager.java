@@ -84,7 +84,8 @@ final class SevereAlertManager {
         LocationTarget location = resolveLocation(app);
         if (location == null) return;
 
-        boolean openWeather = OpenMeteoConfig.isOpenWeather(app);
+        String provider = OpenMeteoConfig.provider(app);
+        boolean openWeather = OpenMeteoConfig.OPEN_WEATHER.equals(provider);
         if (openWeather && !ApiKeyPool.hasKeys(app, ApiKeyPool.Provider.OPEN_WEATHER)) return;
         if (!openWeather && !ApiKeyPool.hasKeys(app, ApiKeyPool.Provider.GOOGLE)) return;
 
@@ -93,7 +94,7 @@ final class SevereAlertManager {
 
         try {
             SevereAlertCache cache = new SevereAlertCache(app);
-            SevereAlertCache.Entry cached = cache.read(location.lat, location.lon, language);
+            SevereAlertCache.Entry cached = cache.read(location.lat, location.lon, language, provider);
             JSONObject response;
             if (cached != null && cached.response != null) {
                 response = cached.response;
@@ -101,10 +102,10 @@ final class SevereAlertManager {
                 response = openWeather
                         ? OpenWeatherClient.loadAlerts(app, location.lat, location.lon, language, null)
                         : fetchAlerts(app, location.lat, location.lon, language);
-                if (!scopeCurrent(app, location)) return;
-                cache.write(location.lat, location.lon, language, response);
+                if (!scopeCurrent(app, location, provider)) return;
+                cache.write(location.lat, location.lon, language, provider, response);
             }
-            if (scopeCurrent(app, location)) {
+            if (scopeCurrent(app, location, provider)) {
                 notifyIfNew(app, response);
             }
         } catch (Exception ignored) {
@@ -114,13 +115,15 @@ final class SevereAlertManager {
 
     static void notifyIfNew(Context context, JSONObject response) {
         Context app = context.getApplicationContext();
-        JSONArray alerts = response == null ? null : response.optJSONArray("weatherAlerts");
-        if (alerts == null || alerts.length() == 0) return;
+        JSONArray alerts = WeatherAlerts.active(response == null ? null : response.optJSONArray("weatherAlerts"),
+                System.currentTimeMillis());
+        if (alerts.length() == 0) return;
         if (!canPostNotifications(app)) return;
 
         synchronized (ALERT_LOCK) {
             SharedPreferences prefs = app.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE);
-            String stored = prefs.getString(PREF_NOTIFIED_ALERT_IDS, "");
+            String notifiedKey = PREF_NOTIFIED_ALERT_IDS + "_" + OpenMeteoConfig.provider(app);
+            String stored = prefs.getString(notifiedKey, "");
             HashSet<String> known = new HashSet<>();
             if (stored != null && !stored.isEmpty()) {
                 for (String value : stored.split("\\n")) {
@@ -178,7 +181,11 @@ final class SevereAlertManager {
                     ? severity + " · " + area
                     : (!area.isEmpty() ? area : severity);
 
+            Long expiry = WeatherAlerts.expirationMillis(selected);
+            long now = System.currentTimeMillis();
+            if (expiry != null && expiry <= now) return;
             Notification notification = new Notification.Builder(localized, CHANNEL_ID)
+                    .setTimeoutAfter(expiry == null ? 0L : expiry - now)
                     .setSmallIcon(R.drawable.ic_notify_alert)
                     .setContentTitle(title.isEmpty()
                             ? UiTranslations.text(localized, "Weather alert") : title)
@@ -201,7 +208,7 @@ final class SevereAlertManager {
             }
             notified.add(selectedId);
             prefs.edit()
-                    .putString(PREF_NOTIFIED_ALERT_IDS, TextUtils.join("\n", notified))
+                    .putString(notifiedKey, TextUtils.join("\n", notified))
                     .apply();
         }
     }
@@ -246,7 +253,8 @@ final class SevereAlertManager {
         return response;
     }
 
-    private static boolean scopeCurrent(Context context, LocationTarget requested) {
+    private static boolean scopeCurrent(Context context, LocationTarget requested, String provider) {
+        if (!provider.equals(OpenMeteoConfig.provider(context))) return false;
         if (Thread.currentThread().isInterrupted() || !isEnabled(context)) return false;
         LocationTarget selected = resolveLocation(context);
         return selected != null && selected.lat == requested.lat && selected.lon == requested.lon;

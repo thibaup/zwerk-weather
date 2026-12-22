@@ -280,7 +280,8 @@ abstract class ForecastViewsActivity extends WeatherInteractionViewsActivity {
         JSONObject nighttime = day.optJSONObject("nighttimeForecast");
         JSONObject selected;
         boolean fallbackDaytime;
-        if (index == 0) {
+        ZoneId zone = responseZone(lastCurrentWeather, lastHourlyWeather, lastDailyWeather);
+        if (LocalDate.now(zone).equals(displayDate(day, zone))) {
             if (currentDaytime) {
                 selected = daytime != null ? daytime : nighttime;
                 fallbackDaytime = daytime != null;
@@ -424,7 +425,7 @@ abstract class ForecastViewsActivity extends WeatherInteractionViewsActivity {
             if (dayIndex == WeatherOverviewRenderingActivity.YESTERDAY_INDEX) {
                 return AppLocaleManager.capitalize(yesterdayLabel, cachedLocale);
             }
-            if (dayIndex == 0) {
+            if (LocalDate.now(zone).equals(displayDate(day, zone))) {
                 return AppLocaleManager.capitalize(UiTranslations.text(getContext(), "Today"), cachedLocale);
             }
             LocalDate date = displayDate(day, zone);

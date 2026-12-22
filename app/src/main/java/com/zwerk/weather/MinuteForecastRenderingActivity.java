@@ -31,16 +31,24 @@ abstract class MinuteForecastRenderingActivity extends MinuteForecastActivity {
     MinuteForecastState minuteRangeState;
     ZoneId minuteRangeZone;
 
+    private MinutePrecipitationGraphView minuteGraph;
+
     void clearPrecipitationModeViews() {
         precipitationBody = null;
-        if (minuteRangeIndicator != null) minuteRangeIndicator.animate().cancel();
-        if (minuteRangeContentHost != null) minuteRangeContentHost.animate().cancel();
+        if (minuteRangeIndicator != null) ViewMotion.of(minuteRangeIndicator).cancel();
+        if (minuteRangeContentHost != null) ViewMotion.of(minuteRangeContentHost).cancel();
         minuteRangeIndicator = null;
         minuteTwoButton = null;
         minuteSixButton = null;
         minuteRangeContentHost = null;
         minuteRangeState = null;
         minuteRangeZone = null;
+        minuteGraph = null;
+    }
+
+    /** Moves the "Now" marker along while the page stays open. */
+    void refreshRainNowMarker() {
+        if (minuteGraph != null) minuteGraph.invalidate();
     }
 
     void installOverviewTopLevelBoard(LinearLayout staging) {
@@ -96,7 +104,7 @@ abstract class MinuteForecastRenderingActivity extends MinuteForecastActivity {
         ZoneId zone = responseZone(lastCurrentWeather, lastHourlyWeather, lastDailyWeather);
         JSONArray days = lastDailyWeather == null
                 ? null : lastDailyWeather.optJSONArray("forecastDays");
-        JSONObject today = firstObject(days);
+        JSONObject today = SavedForecast.dayForDate(days, zone, java.time.LocalDate.now(zone));
 
         LinearLayout destination = activePageContent;
         LinearLayout staging = new LinearLayout(this);
@@ -324,7 +332,6 @@ abstract class MinuteForecastRenderingActivity extends MinuteForecastActivity {
         if (action != null && actionLabel != null && !actionLabel.isEmpty()) {
             Button actionButton = button(actionLabel);
             actionButton.setMinHeight(dp(48));
-            actionButton.setContentDescription(actionLabel);
             actionButton.setOnClickListener(v -> action.run());
             LinearLayout.LayoutParams actionLp = new LinearLayout.LayoutParams(-2, dp(48));
             actionLp.topMargin = dp(14);
@@ -414,6 +421,7 @@ abstract class MinuteForecastRenderingActivity extends MinuteForecastActivity {
 
         MinutePrecipitationGraphView graph = new MinutePrecipitationGraphView(
                 this, visible, zone, windowStart, windowEnd);
+        minuteGraph = graph;
         graph.setUseInches(isPrecipitationInches());
         graph.setPreferredSelection(minuteSelectedTimeMillis);
         graph.setSelectionListener((segment, selectedMillis) -> {
@@ -436,8 +444,9 @@ abstract class MinuteForecastRenderingActivity extends MinuteForecastActivity {
     LinearLayout minuteMetricCell(String label, TextView value) {
         LinearLayout cell = new LinearLayout(this);
         cell.setOrientation(LinearLayout.VERTICAL);
-        cell.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        cell.setPadding(dp(4), dp(2), dp(4), dp(2));
+        // Top aligned, so the captions line up when one value uses smaller text.
+        cell.setGravity(Gravity.START | Gravity.TOP);
+        cell.setPadding(dp(4), dp(7), dp(4), dp(2));
         TextView caption = text(label, 9, true, FAINT_WHITE);
         caption.setLetterSpacing(0.08f);
         cell.addView(caption, new LinearLayout.LayoutParams(-1, dp(18)));
@@ -482,7 +491,7 @@ abstract class MinuteForecastRenderingActivity extends MinuteForecastActivity {
                 params.width = selected.getWidth();
                 indicator.setLayoutParams(params);
             }
-            indicator.animate().cancel();
+            ViewMotion.of(indicator).cancel();
             indicator.setTranslationX(selected.getLeft());
         });
 
@@ -526,9 +535,9 @@ abstract class MinuteForecastRenderingActivity extends MinuteForecastActivity {
         }
         float targetX = selected.getLeft();
         boolean animate = animationsAllowed();
-        minuteRangeIndicator.animate().cancel();
+        ViewMotion.of(minuteRangeIndicator).cancel();
         if (animate) {
-            minuteRangeIndicator.animate()
+            ViewMotion.of(minuteRangeIndicator)
                     .translationX(targetX)
                     .setDuration(220L)
                     .setInterpolator(new DecelerateInterpolator(1.6f))
@@ -541,17 +550,18 @@ abstract class MinuteForecastRenderingActivity extends MinuteForecastActivity {
                 ? minuteRangeZone
                 : minuteResponseZone(minuteRangeState.response);
         LinearLayout host = minuteRangeContentHost;
-        host.animate().cancel();
+        ViewMotion.of(host).cancel();
         removePageGlassDrawables(host);
         host.removeAllViews();
         populateMinuteRangeContent(host, minuteRangeState, zone);
 
         if (animate) {
             host.setAlpha(0f);
-            host.setTranslationY(dp(10));
-            host.animate()
+            host.setTranslationX(twoHours ? -dp(28) : dp(28));
+            host.setTranslationY(0f);
+            ViewMotion.of(host)
                     .alpha(1f)
-                    .translationY(0f)
+                    .translationX(0f)
                     .setUpdateListener(animation -> {
                         if (tileWeatherOverlay != null && tileWeatherOverlay.needsPageScrollSync()) {
                             tileWeatherOverlay.invalidate();
@@ -562,6 +572,7 @@ abstract class MinuteForecastRenderingActivity extends MinuteForecastActivity {
                     .start();
         } else {
             host.setAlpha(1f);
+            host.setTranslationX(0f);
             host.setTranslationY(0f);
         }
         host.requestLayout();

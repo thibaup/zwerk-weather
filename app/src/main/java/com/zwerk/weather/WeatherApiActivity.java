@@ -63,7 +63,7 @@ abstract class WeatherApiActivity extends MinuteForecastViewsActivity {
         }
         if (openWeather) return false;
         return !openMeteo || !GoogleWeatherQuota.hasAnyAvailableGoogleKey(
-                this, ApiRequestBudgetManager.Category.WEATHER);
+                this, ApiRequestBudgetManager.Category.WEATHER_ESSENTIALS);
     }
 
     private boolean hasAvailableOpenWeatherKey() {
@@ -128,6 +128,9 @@ abstract class WeatherApiActivity extends MinuteForecastViewsActivity {
         if (snapshot == null) return;
         synchronized (inMemoryForecastLock) {
             String scopeKey = forecastCacheScopeKey(lat, lon, language, requestLocationId);
+            InMemoryForecast existing = inMemoryForecasts.get(scopeKey);
+            if (existing != null && existing.updatedAtMillis > fetchedAtMillis
+                    && existing.updatedAtMillis <= System.currentTimeMillis()) return;
             if (!inMemoryForecasts.containsKey(scopeKey)
                     && inMemoryForecasts.size() >= MAX_IN_MEMORY_FORECASTS) {
                 String oldestKey = null;
@@ -178,17 +181,17 @@ abstract class WeatherApiActivity extends MinuteForecastViewsActivity {
         final double lat = latitude, lon = longitude;
         final String language = Locale.getDefault().toLanguageTag();
         final String locationId = selectedLocationId == null ? "" : selectedLocationId;
-        final String scope = forecastCacheScopeKey(lat, lon, language, locationId);
+        final ForecastScope scope = new ForecastScope(lat, lon, language, locationId, OpenMeteoConfig.cacheScope(this));
         cacheExecutor.execute(() -> {
             ForecastDiskCache.Snapshot saved = forecastDiskCache.readLastKnown(
-                    lat, lon, language, scopedCacheLocationId(locationId));
+                    lat, lon, language, locationId + "|" + scope.providerScope);
             if (saved == null) return;
             ForecastCacheSnapshot snapshot = new ForecastCacheSnapshot(
                     saved.current, saved.hourly, saved.daily, saved.fetchedAtMillis);
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed() || lastCurrentWeather != null
-                        || !scope.equals(forecastCacheScopeKey(latitude, longitude,
-                                Locale.getDefault().toLanguageTag(), selectedLocationId))) return;
+                        || !scope.matches(latitude, longitude, Locale.getDefault().toLanguageTag(),
+                                selectedLocationId, OpenMeteoConfig.cacheScope(this))) return;
                 boolean fresh = ForecastClock.withinAge(snapshot.fetchedAtMillis,
                         System.currentTimeMillis(), ForecastClock.FRESH_MILLIS);
                 JSONObject current = fresh ? snapshot.current : SavedForecast.fallbackCurrent(
@@ -200,7 +203,7 @@ abstract class WeatherApiActivity extends MinuteForecastViewsActivity {
                         lat, lon, language, locationId);
                 rememberInMemoryForecast(lat, lon, language, locationId, snapshot.current,
                         snapshot.hourly, snapshot.daily, snapshot.fetchedAtMillis);
-                publishForecastLocation(lat, lon, locationId);
+                publishForecastLocation(scope);
                 render(current, snapshot.hourly, snapshot.daily, temperatureUnitPreference());
                 progress.setVisibility(View.VISIBLE);
                 status.setText(UiTranslations.text(this, "Updating forecast…"));
@@ -222,7 +225,8 @@ abstract class WeatherApiActivity extends MinuteForecastViewsActivity {
             } catch (Exception ignored) { }
         }
         boolean singleBatch = cached.current.has("_openMeteo")
-                || cached.current.has(OpenWeatherClient.META_KEY);
+                || (cached.current.has(OpenWeatherClient.META_KEY)
+                        && !hourly.has(OpenWeatherClient.HOURLY_END));
         boolean hasCursor = hourly.has(ForecastDiskCache.HOURLY_TERMINAL);
         return new HourlyPageState(generation, lat, lon, language, locationId, hourly,
                 hourly.optString(ForecastDiskCache.HOURLY_NEXT_TOKEN, ""),
@@ -238,20 +242,39 @@ abstract class WeatherApiActivity extends MinuteForecastViewsActivity {
         } catch (Exception ignored) { }
     }
 
+    private String cachedHourlyRevision = "";
+
     private void cacheExpandedHourlyForecast(HourlyPageState state) {
         if (!isHourlyStateCurrent(state) || lastCurrentWeather == null || lastDailyWeather == null
                 || lastCurrentWeather.optBoolean(SavedForecast.FALLBACK, false)) return;
         long fetchedAt = lastCurrentWeather.optLong(SavedForecast.FETCHED_AT, 0L);
         if (fetchedAt <= 0L) return;
         updateHourlyCacheState(state);
-        ForecastCacheSnapshot snapshot = copyForecastSnapshot(new ForecastCacheSnapshot(
-                lastCurrentWeather, state.aggregate, lastDailyWeather, fetchedAt));
-        if (snapshot == null) return;
-        rememberPreparedInMemoryForecast(state.latitude, state.longitude, state.language,
-                state.locationId, snapshot, fetchedAt);
         final String scopedLocation = scopedCacheLocationId(state.locationId);
-        cacheExecutor.execute(() -> forecastDiskCache.persistContinuation(state.latitude, state.longitude,
-                state.language, scopedLocation, snapshot.current, snapshot.hourly, snapshot.daily, fetchedAt));
+        String revision = System.identityHashCode(state) + "|" + scopedLocation + "|" + fetchedAt + "|"
+                + state.hours.length() + "|" + state.terminal + "|" + state.needsRestartFromPageOne
+                + "|" + state.nextPageToken;
+        if (revision.equals(cachedHourlyRevision)) return;
+        cachedHourlyRevision = revision;
+        // The views own these objects, so read them here; parsing and storing can happen elsewhere.
+        final String current = lastCurrentWeather.toString();
+        final String hourly = state.aggregate.toString();
+        final String daily = lastDailyWeather.toString();
+        cacheExecutor.execute(() -> {
+            ForecastCacheSnapshot snapshot;
+            try {
+                snapshot = new ForecastCacheSnapshot(new JSONObject(current),
+                        new JSONObject(hourly), new JSONObject(daily), fetchedAt);
+            } catch (Exception ignored) {
+                return;
+            }
+            if (scopedLocation.equals(scopedCacheLocationId(state.locationId))) {
+                rememberPreparedInMemoryForecast(state.latitude, state.longitude, state.language,
+                        state.locationId, snapshot, fetchedAt);
+            }
+            forecastDiskCache.persistContinuation(state.latitude, state.longitude, state.language,
+                    scopedLocation, snapshot.current, snapshot.hourly, snapshot.daily, fetchedAt);
+        });
     }
 
     void startWeatherLoad(boolean forceNetwork) {
@@ -342,12 +365,12 @@ abstract class WeatherApiActivity extends MinuteForecastViewsActivity {
                 } else if (OpenMeteoConfig.isGoogle(this)) {
                     boolean hasGoogleKeys = ApiKeyPool.hasKeys(this, ApiKeyPool.Provider.GOOGLE);
                     if (!hasGoogleKeys || GoogleWeatherQuota.hasAnyAvailableGoogleKey(
-                            this, ApiRequestBudgetManager.Category.WEATHER)) {
+                            this, ApiRequestBudgetManager.Category.WEATHER_ESSENTIALS)) {
                         try {
                             loadGoogleForecast(readApiKey(), generation, lat, lon, language, requestLocationId, providerScope);
                             return;
                         } catch (WeatherRequestException limit) {
-                            if (!limit.isQuotaLimit()) throw limit;
+                            if (!limit.isQuotaLimit() && !limit.isAccessDenied()) throw limit;
                         }
                     }
                 }
@@ -492,7 +515,8 @@ abstract class WeatherApiActivity extends MinuteForecastViewsActivity {
         }
         HourlyPageState pageState = new HourlyPageState(
                 generation, lat, lon, language, requestLocationId,
-                forecast.hourly, "", true, false);
+                forecast.hourly, forecast.hourly.optString(ForecastDiskCache.HOURLY_NEXT_TOKEN, ""),
+                forecast.hourly.optBoolean(ForecastDiskCache.HOURLY_TERMINAL, true), false);
         runOnUiThread(() -> finishWeatherLoadSuccess(
                 forecast.current, forecast.hourly, forecast.daily, pageState, generation, fetchedAtMillis));
     }
@@ -630,28 +654,24 @@ abstract class WeatherApiActivity extends MinuteForecastViewsActivity {
             int generation,
             long fetchedAtMillis) {
         if (generation != weatherRequestGeneration) return;
+        ForecastScope scope = activeLoadScope;
+        if (scope == null || !scope.matches(latitude, longitude, Locale.getDefault().toLanguageTag(),
+                selectedLocationId, OpenMeteoConfig.cacheScope(this))) {
+            weatherLoadActive = false;
+            finishRefreshIndicator();
+            startPendingWeatherReloadIfNeeded();
+            return;
+        }
         try { current.put(SavedForecast.FETCHED_AT, fetchedAtMillis); } catch (Exception ignored) { }
         OpenMeteoForecastClient.pruneElapsedHourly(hourly, Instant.now());
         weatherLoadActive = false;
         forecastRefreshFailed = false;
         finishRefreshIndicator();
-        double cachedLatitude = pageState == null ? latitude : pageState.latitude;
-        double cachedLongitude = pageState == null ? longitude : pageState.longitude;
-        String cachedLanguage = pageState == null
-                ? Locale.getDefault().toLanguageTag() : pageState.language;
-        String cachedLocationId = pageState == null
-                ? (selectedLocationId == null ? "" : selectedLocationId) : pageState.locationId;
         if (!current.optBoolean(SavedForecast.FALLBACK, false)) rememberInMemoryForecast(
-                cachedLatitude,
-                cachedLongitude,
-                cachedLanguage,
-                cachedLocationId,
-                current,
-                hourly,
-                daily,
-                fetchedAtMillis);
+                scope.latitude, scope.longitude, scope.language, scope.locationId,
+                current, hourly, daily, fetchedAtMillis);
         hourlyPageState = pageState;
-        publishForecastLocation(cachedLatitude, cachedLongitude, cachedLocationId);
+        publishForecastLocation(scope);
         render(current, hourly, daily, temperatureUnitPreference());
         // Publish this usable result before starting a queued forced refresh.
         if (startPendingWeatherReloadIfNeeded()) return;
@@ -659,10 +679,8 @@ abstract class WeatherApiActivity extends MinuteForecastViewsActivity {
         notifyActiveForecastStatusChanged();
     }
 
-    private void publishForecastLocation(double lat, double lon, String locationId) {
-        displayedForecastLatitude = lat;
-        displayedForecastLongitude = lon;
-        displayedForecastLocationId = locationId;
+    private void publishForecastLocation(ForecastScope scope) {
+        displayedForecastScope = scope;
         displayedForecastLocationName = locationName;
         if (locationTitle != null) locationTitle.setText(locationHeaderLabel(forecastLocationName()));
     }
@@ -805,7 +823,7 @@ abstract class WeatherApiActivity extends MinuteForecastViewsActivity {
         try {
             return requestHourlyPage(common, "", generation, "hourly-page-1");
         } catch (WeatherRequestException e) {
-            if (e.isQuotaLimit()) throw e;
+            if (e.isQuotaLimit() || e.isAccessDenied()) throw e;
             return new HourlyPageLoad(
                     unavailableHourlyForecast(hourlyFailureSummary(e)), "", false);
         } catch (Exception ignored) {
@@ -920,10 +938,10 @@ abstract class WeatherApiActivity extends MinuteForecastViewsActivity {
 
     void ensureHourlyCoverage(LocalDate targetDate, HourlyCoverageCoordinator coordinator, boolean retry) {
         if (targetDate == null) return;
-        if (!OpenMeteoConfig.isGoogle(this)) return;
         HourlyPageState state = hourlyPageState;
-        if (!isHourlyStateCurrent(state)) return;
+        if (!isHourlyStateCurrent(state) || state.aggregate.has("_openMeteo")) return;
         ZoneId zone = responseZone(lastCurrentWeather, lastHourlyWeather, lastDailyWeather);
+        if (outsideHourlyHorizon(state, targetDate, zone)) return;
         if (hourlyDateCovered(state, targetDate, zone)) {
             if (coordinator != null) coordinator.onHourlyCoverageChanged();
             return;
@@ -941,15 +959,26 @@ abstract class WeatherApiActivity extends MinuteForecastViewsActivity {
         executor.execute(() -> runHourlyCoverage(state));
     }
 
+    boolean outsideHourlyHorizon(HourlyPageState state, LocalDate target, ZoneId zone) {
+        if (state == null || target == null || !state.aggregate.has(OpenWeatherClient.META_KEY)) return false;
+        long end = state.aggregate.optLong(OpenWeatherClient.HOURLY_END);
+        return end > 0 && target.atStartOfDay(zone).toEpochSecond() >= end;
+    }
+
     void runHourlyCoverage(HourlyPageState state) {
         try {
-            String key = readApiKey();
-            if (key.isEmpty()) throw new IllegalStateException("API key is not configured");
-            String common = weatherCommonQuery(key, state.latitude, state.longitude, state.language);
+            boolean openWeather = state.aggregate.has(OpenWeatherClient.META_KEY);
+            String common = "";
+            if (!openWeather) {
+                String key = readApiKey();
+                if (key.isEmpty()) throw new IllegalStateException("API key is not configured");
+                common = weatherCommonQuery(key, state.latitude, state.longitude, state.language);
+            }
             ZoneId zone = responseZone(lastCurrentWeather, state.aggregate, lastDailyWeather);
             boolean tokenRestarted = false;
             HashSet<String> requestedTokens = new HashSet<>();
-            int remainingRequests = 2 * ((HOURLY_FORECAST_HOURS + HOURLY_PAGE_SIZE - 1) / HOURLY_PAGE_SIZE);
+            int remainingRequests = openWeather ? 4
+                    : 2 * ((HOURLY_FORECAST_HOURS + HOURLY_PAGE_SIZE - 1) / HOURLY_PAGE_SIZE);
 
             while (isHourlyStateCurrent(state)) {
                 LocalDate target = hourlyCoverageQueue.targetFor(state);
@@ -959,7 +988,7 @@ abstract class WeatherApiActivity extends MinuteForecastViewsActivity {
                     break;
                 }
 
-                if (state.needsRestartFromPageOne) {
+                if (!openWeather && state.needsRestartFromPageOne) {
                     if (remainingRequests-- <= 0) throw new IllegalStateException("Hourly paging exceeded its horizon");
                     HourlyPageLoad first = requestHourlyPage(
                             common, "", state.generation, "hourly-page-1-coverage");
@@ -981,8 +1010,15 @@ abstract class WeatherApiActivity extends MinuteForecastViewsActivity {
                     throw new IllegalStateException("Hourly pagination repeated a page token");
                 try {
                     if (remainingRequests-- <= 0) throw new IllegalStateException("Hourly paging exceeded its horizon");
-                    HourlyPageLoad next = requestHourlyPage(
-                            common, token, state.generation, "hourly-continuation");
+                    HourlyPageLoad next;
+                    if (openWeather) {
+                        JSONObject page = OpenWeatherClient.loadHourlyPage(this, state.latitude, state.longitude,
+                                state.language, Long.parseLong(token),
+                                state.aggregate.optLong(OpenWeatherClient.HOURLY_END), zone);
+                        next = new HourlyPageLoad(page, page.optString(ForecastDiskCache.HOURLY_NEXT_TOKEN, ""), true);
+                    } else {
+                        next = requestHourlyPage(common, token, state.generation, "hourly-continuation");
+                    }
                     if (!next.success) throw new IllegalStateException("Hourly response was unavailable");
                     if (!publishHourlyPage(state, next, false, false)) return;
                 } catch (WeatherRequestException e) {
@@ -1051,7 +1087,7 @@ abstract class WeatherApiActivity extends MinuteForecastViewsActivity {
     }
 
     boolean isHourlyStateCurrent(HourlyPageState state) {
-        if (state == null || state != hourlyPageState) return false;
+        if (state == null || state != hourlyPageState || !displayedForecastMatchesSelection()) return false;
         return state.matches(
                 weatherRequestGeneration,
                 latitude,
@@ -1101,6 +1137,11 @@ abstract class WeatherApiActivity extends MinuteForecastViewsActivity {
         updateHourlyCacheState(state);
         try {
             state.aggregate.put(HOURLY_PARTIAL, !state.terminal);
+            state.aggregate.put(HOURLY_NEXT_TOKEN_PRESENT, !state.nextPageToken.isEmpty());
+            if (state.aggregate.has(OpenWeatherClient.META_KEY)) {
+                state.aggregate.put("complete", state.terminal);
+                state.aggregate.put("forecastHoursComplete", state.terminal);
+            }
             state.aggregate.put(HOURLY_LOAD_ERROR, !page.success);
             if (page.success) state.aggregate.remove(HOURLY_DIAGNOSTIC);
         } catch (Exception ignored) { }
@@ -1113,7 +1154,8 @@ abstract class WeatherApiActivity extends MinuteForecastViewsActivity {
                 : "Hourly continuation failed safely. Retry to try again.";
         runOnUiThread(() -> {
             if (!isHourlyStateCurrent(state)) return;
-            if (error instanceof WeatherRequestException weatherError && weatherError.isQuotaLimit()) {
+            if (error instanceof WeatherRequestException weatherError
+                    && (weatherError.isQuotaLimit() || weatherError.isAccessDenied())) {
                 refreshWeather(true);
                 return;
             }
@@ -1283,14 +1325,23 @@ abstract class WeatherApiActivity extends MinuteForecastViewsActivity {
         }
         ApiKeyPool.KeyEntry active = ApiKeyPool.activeKey(this, ApiKeyPool.Provider.GOOGLE);
         String limitDetail = "";
+        boolean denied = false;
+        ApiRequestBudgetManager.Category category = precipitation
+                ? ApiRequestBudgetManager.Category.WEATHER_PRO
+                : ApiRequestBudgetManager.Category.WEATHER_ESSENTIALS;
+        String scope = GoogleWeatherQuota.accessScope(address);
         for (ApiKeyPool.KeyEntry entry : candidates) {
             String apiKey = entry.value;
-            if (GoogleWeatherQuota.isServerCoolingDown(this, apiKey)) {
+            if (GoogleWeatherQuota.isAccessCoolingDown(this, apiKey, scope)) {
+                denied = true;
+                continue;
+            }
+            if (GoogleWeatherQuota.isServerCoolingDown(this, apiKey, category)) {
                 limitDetail = "GOOGLE_QUOTA_LIMIT";
                 continue;
             }
             ApiRequestBudgetManager.Decision budget = ApiRequestBudgetManager.tryAcquireForKey(
-                    this, ApiRequestBudgetManager.Category.WEATHER, apiKey);
+                    this, category, apiKey);
             if (!budget.allowed) {
                 limitDetail = budget.message;
                 continue;
@@ -1302,12 +1353,20 @@ abstract class WeatherApiActivity extends MinuteForecastViewsActivity {
                 }
                 return response;
             } catch (WeatherRequestException error) {
+                if (error.isAccessDenied()) {
+                    denied = true;
+                    continue;
+                }
                 if (error.isQuotaLimit()) {
                     limitDetail = error.serviceMessage;
                     continue;
                 }
                 throw error;
             }
+        }
+        if (denied) {
+            throw new WeatherRequestException(403, false, "Google endpoint access denied",
+                    "GOOGLE_ACCESS_DENIED", "", "");
         }
         DiagnosticLog.event(DiagnosticLog.Area.WEATHER, DiagnosticLog.Event.REQUEST_LIMIT);
         throw new WeatherRequestException(
@@ -1343,11 +1402,16 @@ abstract class WeatherApiActivity extends MinuteForecastViewsActivity {
                 String errorBody = readUtf8Bounded(connection.getErrorStream(), ERROR_BODY_LIMIT_BYTES);
                 ServiceErrorInfo info = parseSafeServiceError(errorBody);
                 String quotaReason = optionalFailureReason(errorBody, code);
-                boolean quotaLimited = GoogleWeatherQuota.isServerQuotaError(code, info.status)
-                        || GoogleWeatherQuota.isServerQuotaError(code, quotaReason);
+                boolean quotaLimited = !GoogleWeatherQuota.isAccessDenied(code)
+                        && (GoogleWeatherQuota.isServerQuotaError(code, info.status)
+                        || GoogleWeatherQuota.isServerQuotaError(code, quotaReason));
                 if (quotaLimited) {
                     GoogleWeatherQuota.recordServerLimit(
-                            this, apiKey, connection.getHeaderField("Retry-After"));
+                            this, apiKey, connection.getHeaderField("Retry-After"), precipitation
+                                    ? ApiRequestBudgetManager.Category.WEATHER_PRO
+                                    : ApiRequestBudgetManager.Category.WEATHER_ESSENTIALS);
+                } else if (GoogleWeatherQuota.isAccessDenied(code)) {
+                    GoogleWeatherQuota.recordAccessDenied(this, apiKey, GoogleWeatherQuota.accessScope(address));
                 }
                 String safeMessage = safeWeatherServiceMessage(code);
                 if (!info.message.isEmpty()) {
@@ -1545,6 +1609,10 @@ abstract class WeatherApiActivity extends MinuteForecastViewsActivity {
 
         boolean isQuotaLimit() {
             return "APP_REQUEST_LIMIT".equals(serviceStatus) || "GOOGLE_QUOTA_LIMIT".equals(serviceStatus);
+        }
+
+        boolean isAccessDenied() {
+            return !isQuotaLimit() && GoogleWeatherQuota.isAccessDenied(statusCode);
         }
 
         boolean isPageTokenRejection() {

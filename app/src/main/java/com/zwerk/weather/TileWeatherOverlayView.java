@@ -13,7 +13,6 @@ import android.graphics.RectF;
 import android.graphics.Shader;
 import android.os.Build;
 import android.os.SystemClock;
-import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
@@ -274,11 +273,6 @@ final class TileWeatherOverlayView extends View {
         unitTeardropPath.cubicTo(-0.35f, 1f, -0.80f, 0.98f, -0.92f, 0.42f);
         unitTeardropPath.cubicTo(-1.05f, 0f, -0.42f, -0.45f, 0f, -1f);
         unitTeardropPath.close();
-    }
-
-    @Override
-    public boolean onTouchEvent(MotionEvent event) {
-        return false;
     }
 
     private int nextTileSeed(View view) {
@@ -613,8 +607,8 @@ final class TileWeatherOverlayView extends View {
         if (animating) {
             if (animationFrameIntervalMs > 0L
                     && lastFrameUptimeMs >= 0L
-                    && now >= lastFrameUptimeMs
-                    && (now - lastFrameUptimeMs) < animationFrameIntervalMs) {
+                    && AnimationPace.samePacedFrame(
+                            now, lastFrameUptimeMs, animationFrameIntervalMs)) {
                 stepFrame = false;
             } else {
                 dt = lastFrameUptimeMs < 0L ? 0.016f : (now - lastFrameUptimeMs) / 1000f;

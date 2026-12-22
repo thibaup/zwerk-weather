@@ -62,6 +62,7 @@ abstract class WeatherActivityFoundation extends Activity {
     static final String PREF_POLLEN = "google_pollen_enabled";
     static final String PREF_SEVERE_ALERTS = "severe_weather_alerts";
     static final String PREF_EXPLICIT_NON_DEVICE_LOCATION = "explicit_non_device_location";
+    static final String PREF_LOCATION_DECLINED = "location_permission_declined";
     static final String PREF_SETTINGS_SCENE = "settings_scene";
     static final String PREF_SETTINGS_DAYTIME = "settings_daytime";
     static final String PREF_SETTINGS_CARD_TOP = "settings_card_top";
@@ -111,7 +112,7 @@ abstract class WeatherActivityFoundation extends Activity {
     static final double PRECIP_LIGHT_MAX_MM_H = 2.5d;
     static final double PRECIP_MODERATE_MAX_MM_H = 7.5d;
     static final double PRECIP_VISUAL_CAP_MM_H = 15d;
-    static final double WEATHER_CACHE_COORDINATE_TOLERANCE = 0.00001d;
+    static final double WEATHER_CACHE_COORDINATE_TOLERANCE = ForecastScope.COORDINATE_TOLERANCE;
     static final int HOURLY_FORECAST_HOURS = 240;
     static final int HOURLY_PAGE_SIZE = 24;
     static final int TOP_HOURLY_STRIP_HOURS = 24;
@@ -169,38 +170,6 @@ abstract class WeatherActivityFoundation extends Activity {
     final Object minuteForecastLock = new Object();
     MinuteForecastState minuteForecastState;
     boolean minuteReloadAfterLocationCheckPending;
-    static final class ForecastScope {
-        final double latitude;
-        final double longitude;
-        final String language;
-        final String locationId;
-        final String providerScope;
-
-        ForecastScope(double latitude, double longitude, String language,
-                String locationId, String providerScope) {
-            this.latitude = latitude;
-            this.longitude = longitude;
-            this.language = language == null ? "" : language;
-            this.locationId = locationId == null ? "" : locationId;
-            this.providerScope = providerScope == null ? "" : providerScope;
-        }
-
-        boolean matches(double lat, double lon, String lang, String locId, String provScope) {
-            return Math.abs(latitude - lat) <= WEATHER_CACHE_COORDINATE_TOLERANCE
-                    && Math.abs(longitude - lon) <= WEATHER_CACHE_COORDINATE_TOLERANCE
-                    && language.equals(lang == null ? "" : lang)
-                    && locationId.equals(locId == null ? "" : locId)
-                    && providerScope.equals(provScope == null ? "" : provScope);
-        }
-
-        boolean matchesCurrent(double lat, double lon, String lang, String locId) {
-            return Math.abs(latitude - lat) <= WEATHER_CACHE_COORDINATE_TOLERANCE
-                    && Math.abs(longitude - lon) <= WEATHER_CACHE_COORDINATE_TOLERANCE
-                    && language.equals(lang == null ? "" : lang)
-                    && locationId.equals(locId == null ? "" : locId);
-        }
-    }
-
     boolean weatherLoadActive;
     boolean forecastRefreshFailed;
     volatile ForecastScope activeLoadScope;
@@ -222,6 +191,7 @@ abstract class WeatherActivityFoundation extends Activity {
     OptionalDataState airQualityState;
     OptionalDataState pollenState;
     OptionalDataState severeAlertsState;
+    String severeAlertsProvider = "";
     long airQualityRequestSerial;
     long pollenRequestSerial;
     long severeAlertsRequestSerial;
@@ -231,9 +201,8 @@ abstract class WeatherActivityFoundation extends Activity {
     double longitude = 4.3517;
     String locationName = "Brussels";
     String displayedForecastLocationName;
-    double displayedForecastLatitude = Double.NaN;
-    double displayedForecastLongitude = Double.NaN;
-    String displayedForecastLocationId = "";
+    ForecastScope displayedForecastScope;
+    LocalDate displayedForecastDate;
     String selectedLocationId = "";
     boolean usingDeviceLocation;
 
@@ -283,9 +252,8 @@ abstract class WeatherActivityFoundation extends Activity {
     }
 
     boolean displayedForecastMatchesSelection() {
-        return Math.abs(displayedForecastLatitude - latitude) <= WEATHER_CACHE_COORDINATE_TOLERANCE
-                && Math.abs(displayedForecastLongitude - longitude) <= WEATHER_CACHE_COORDINATE_TOLERANCE
-                && displayedForecastLocationId.equals(selectedLocationId == null ? "" : selectedLocationId);
+        return displayedForecastScope != null && displayedForecastScope.matches(latitude, longitude,
+                Locale.getDefault().toLanguageTag(), selectedLocationId, OpenMeteoConfig.cacheScope(this));
     }
 
     interface DaySelectionListener {
@@ -395,10 +363,6 @@ abstract class WeatherActivityFoundation extends Activity {
 
     String temperatureUnitSymbol() {
         return isFahrenheitUnit() ? "°F" : "°C";
-    }
-
-    String temperatureUnitWord() {
-        return isFahrenheitUnit() ? "Fahrenheit" : "Celsius";
     }
 
     Integer degreesOrNull(JSONObject value) {
@@ -520,17 +484,7 @@ abstract class WeatherActivityFoundation extends Activity {
     }
 
     static LocalDate displayDate(JSONObject day, ZoneId zone) {
-        if (day == null) return null;
-        LocalDate displayDate = localDateFields(day.optJSONObject("displayDate"));
-        if (displayDate != null) return displayDate;
-        try {
-            JSONObject interval = day.optJSONObject("interval");
-            if (interval != null) {
-                String start = interval.optString("startTime", "");
-                if (!start.isEmpty()) return Instant.parse(start).atZone(zone).toLocalDate();
-            }
-        } catch (Exception ignored) { }
-        return null;
+        return SavedForecast.displayDate(day, zone);
     }
 
     static LocalDate localDateFields(JSONObject value) {
@@ -580,11 +534,6 @@ abstract class WeatherActivityFoundation extends Activity {
         } catch (Exception ignored) {
             return fallback;
         }
-    }
-
-    static JSONObject firstObject(JSONArray array) {
-        if (array == null || array.length() == 0) return null;
-        return array.optJSONObject(0);
     }
 
     static Instant parseInstant(String value) {

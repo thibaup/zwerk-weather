@@ -175,7 +175,7 @@ final class WeatherAtmosphereRenderer {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
     private final Paint cloudPaint = new Paint(
             Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG | Paint.FILTER_BITMAP_FLAG);
-    private final Path[] rainPaths = {new Path(), new Path(), new Path()};
+    private final ParticleBatch particles = new ParticleBatch();
     private final Path boltPath = new Path();
     private final Path branchPath = new Path();
     private final Matrix cloudMatrix = new Matrix();
@@ -316,15 +316,17 @@ final class WeatherAtmosphereRenderer {
 
     void drawSnow(Canvas canvas, float w, float h, long now, float opacity) {
         if (w <= 0f || h <= 0f || opacity <= 0f) return;
-        paint.setShader(null);
-        paint.setStyle(Paint.Style.FILL);
-        paint.setColor(Color.argb(Math.round(178f * opacity), 255, 255, 255));
         float swayAmp = 9f * density;
+        particles.begin(SNOW_COUNT);
         for (int i = 0; i < SNOW_COUNT; i++) {
             float x = SkyMotionMath.snowX(SNOW_X[i] * w, i, now, swayAmp);
             float y = SkyMotionMath.snowY(SNOW_Y[i], SNOW_SPEED[i], now, h);
-            canvas.drawCircle(x, y, SNOW_SIZE[i] * 1.35f * density, paint);
+            // Larger flakes read as closer, so small distant ones are a little fainter.
+            float depth = 0.74f + 0.30f * Math.min(1f, (SNOW_SIZE[i] - 0.65f) / 1.22f);
+            particles.addDisc(x, y, SNOW_SIZE[i] * 1.35f * density,
+                    Color.argb(Math.min(255, Math.round(190f * depth * opacity)), 255, 255, 255));
         }
+        particles.draw(canvas);
     }
 
     void drawAmbient(Canvas canvas, float w, float h, long now, SceneSpec spec, boolean animating) {
@@ -478,9 +480,14 @@ final class WeatherAtmosphereRenderer {
         float intensity = spec == null ? 1f : spec.rainIntensity;
 
         double seconds = now / 1000.0;
-        for (int layer = 0; layer < rainPaths.length; layer++) {
-            Path path = rainPaths[layer];
-            path.reset();
+        int highlight = Color.argb(
+                Math.round((storm ? 150f : 118f) * Math.min(1f, particleOpacity)), 236, 246, 255);
+        particles.begin(Math.round((RAIN_COUNTS[0] + RAIN_COUNTS[1] + RAIN_COUNTS[2] * 2)
+                * Math.max(1f, intensity)) + 4);
+        for (int layer = 0; layer < RAIN_COUNTS.length; layer++) {
+            float opacity = Math.min(255f, RAIN_ALPHAS[layer] * 1.22f * intensity);
+            int color = Color.argb(Math.min(255, Math.round(opacity * particleOpacity)), 214, 235, 255);
+            float strokeWidth = density * RAIN_WIDTHS[layer];
             int count = Math.round(RAIN_COUNTS[layer] * intensity);
             float margin = h * 0.10f;
             float travel = h + margin * 2f;
@@ -500,20 +507,17 @@ final class WeatherAtmosphereRenderer {
                         + seconds * (w * (0.020f + layer * 0.009f))
                         - y * (0.085f + layer * 0.028f), w + margin) - margin * 0.5f;
                 float length = density * (7f + layer * 7f + lenRand * (5f + layer * 3f));
-                path.moveTo(x, y);
-                path.lineTo(x - length * (0.23f + layer * 0.035f), y + length);
+                float headX = x - length * (0.23f + layer * 0.035f);
+                // The fading tail starts a little higher so streaks keep their visual length.
+                float tailX = x + (x - headX) * 0.18f;
+                float tailY = y - length * 0.18f;
+                particles.addStreak(tailX, tailY, headX, y + length, strokeWidth, color);
+                if (layer == 2) {
+                    particles.addStreak(tailX, tailY, headX, y + length, density * 0.65f, highlight);
+                }
             }
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeCap(Paint.Cap.ROUND);
-            paint.setStrokeWidth(density * RAIN_WIDTHS[layer]);
-            float opacity = Math.min(255f, RAIN_ALPHAS[layer] * intensity);
-            paint.setColor(Color.argb(Math.round(opacity * particleOpacity), 214, 235, 255));
-            canvas.drawPath(path, paint);
         }
-        paint.setStrokeWidth(density * 0.65f);
-        paint.setColor(Color.argb(Math.round((storm ? 125f : 98f) * particleOpacity), 236, 246, 255));
-        canvas.drawPath(rainPaths[2], paint);
-        paint.setStyle(Paint.Style.FILL);
+        particles.draw(canvas);
     }
 
     void drawLightning(Canvas canvas, float w, float h, long now, long thunderStarted) {
@@ -610,8 +614,7 @@ final class WeatherAtmosphereRenderer {
 
     private void drawStars(Canvas canvas, long now, float dimming) {
         if (dimming <= 0f) return;
-        paint.setShader(null);
-        paint.setStyle(Paint.Style.FILL);
+        particles.begin(STAR_COUNT + BRIGHT_STAR_COUNT);
         if (Float.compare(cachedStarDimming, dimming) != 0) {
             cachedStarDimming = dimming;
             for (int i = TWINKLE_STAR_COUNT; i < STAR_COUNT; i++) {
@@ -622,8 +625,7 @@ final class WeatherAtmosphereRenderer {
         for (int i = TWINKLE_STAR_COUNT; i < STAR_COUNT; i++) {
             int argb = starSteadyArgb[i];
             if (argb == 0) continue;
-            paint.setColor(argb);
-            canvas.drawCircle(starDrawX[i], starDrawY[i], starDrawRadius[i], paint);
+            particles.addDisc(starDrawX[i], starDrawY[i], starDrawRadius[i], argb);
         }
         for (int i = BRIGHT_STAR_COUNT; i < TWINKLE_STAR_COUNT; i++) {
             float baseAlpha = starEffectiveAlpha[i] * dimming;
@@ -631,8 +633,7 @@ final class WeatherAtmosphereRenderer {
             float pulse = SkyMotionMath.starPulse(now, i, STAR_PHASE[i]);
             int alpha = Math.min(255, Math.round(baseAlpha * (0.68f + 0.32f * pulse)));
             if (alpha <= 0) continue;
-            paint.setColor((alpha << 24) | STAR_RGB[i]);
-            canvas.drawCircle(starDrawX[i], starDrawY[i], starDrawRadius[i], paint);
+            particles.addDisc(starDrawX[i], starDrawY[i], starDrawRadius[i], (alpha << 24) | STAR_RGB[i]);
         }
         for (int i = 0; i < BRIGHT_STAR_COUNT; i++) {
             float baseAlpha = starEffectiveAlpha[i] * dimming;
@@ -643,12 +644,11 @@ final class WeatherAtmosphereRenderer {
             int rgb = STAR_RGB[i];
             float x = starDrawX[i];
             float y = starDrawY[i];
-            int haloAlpha = Math.max(1, Math.round(alpha * 0.20f));
-            paint.setColor((haloAlpha << 24) | rgb);
-            canvas.drawCircle(x, y, starHaloRadius[i], paint);
-            paint.setColor((alpha << 24) | rgb);
-            canvas.drawCircle(x, y, starDrawRadius[i], paint);
+            int haloAlpha = Math.max(1, Math.round(alpha * 0.46f));
+            particles.addGlow(x, y, starHaloRadius[i] * 1.35f, (haloAlpha << 24) | rgb);
+            particles.addDisc(x, y, starDrawRadius[i], (alpha << 24) | rgb);
         }
+        particles.draw(canvas);
     }
 
     private void buildLightning(long event, float w, float h) {
@@ -730,11 +730,21 @@ final class WeatherAtmosphereRenderer {
         }
         if (!startWorker) return;
         Thread worker = new Thread(() -> {
-            Bitmap wisps = buildCloudTexture(SkyCloudTexture.Profile.WISPS);
-            Bitmap banks = buildCloudTexture(SkyCloudTexture.Profile.BANKS);
-            Bitmap low = buildCloudTexture(SkyCloudTexture.Profile.LOW);
-            Bitmap mist = textureBitmap(SkyCloudTexture.fogPixels());
-            CloudTextures textures = new CloudTextures(wisps, banks, low, mist, SystemClock.uptimeMillis());
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+            CloudTextures textures;
+            try {
+                Bitmap wisps = buildCloudTexture(SkyCloudTexture.Profile.WISPS);
+                Bitmap banks = buildCloudTexture(SkyCloudTexture.Profile.BANKS);
+                Bitmap low = buildCloudTexture(SkyCloudTexture.Profile.LOW);
+                Bitmap mist = textureBitmap(SkyCloudTexture.fogPixels());
+                textures = new CloudTextures(wisps, banks, low, mist, SystemClock.uptimeMillis());
+            } catch (RuntimeException | OutOfMemoryError unavailable) {
+                // The sky still works without clouds; let a later renderer try again.
+                synchronized (CLOUD_LOCK) {
+                    cloudBuildStarted = false;
+                }
+                return;
+            }
             ArrayList<Runnable> callbacks;
             synchronized (CLOUD_LOCK) {
                 cloudTextures = textures;

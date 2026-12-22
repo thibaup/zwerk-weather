@@ -618,5 +618,9 @@
   "Minor": "Lieve",
   "Loading Open-Meteo forecast…": "Caricamento delle previsioni Open-Meteo…",
   "Loading Google Weather data…": "Caricamento dei dati di Google Weather…",
-  "Google Weather data loaded": "Dati di Google Weather caricati"
+  "Google Weather data loaded": "Dati di Google Weather caricati",
+  "Reorder": "Riordina",
+  "Move earlier": "Sposta prima",
+  "Move later": "Sposta dopo",
+  "Moved": "Spostato"
 }

@@ -101,6 +101,40 @@ public final class SettingsWidgetRegression extends Instrumentation {
         finish(error == null ? -1 : 0, result);
     }
 
+    private void checkProviderSnapshots(Context context) throws Exception {
+        CityManagerActivity.LocationSnapshot pin = new CityManagerActivity.LocationSnapshot(
+                "test-brussels", "Brussels", 50.85, 4.35, false, "", "");
+        SharedPreferences prefs = context.getSharedPreferences("widget_provider_regression", Context.MODE_PRIVATE);
+        Map<String, ?> original = new HashMap<>(prefs.getAll());
+        try {
+            WeatherWidgetSnapshotPublisher publisher = new WeatherWidgetSnapshotPublisher(
+                    context, new WidgetForecastFormatter(context));
+            for (String provider : new String[]{OpenMeteoConfig.GOOGLE, OpenMeteoConfig.OPEN_METEO,
+                    OpenMeteoConfig.OPEN_WEATHER}) {
+                OpenMeteoConfig.setProvider(context, provider);
+                ForecastScope scope = new ForecastScope(pin.lat, pin.lon, "en", pin.id,
+                        OpenMeteoConfig.cacheScope(context));
+                JSONObject current = new JSONObject().put("temperature", new JSONObject().put("degrees", 16))
+                        .put("currentTime", Instant.now().toString());
+                if (OpenMeteoConfig.isOpenWeather(context)) current.put(OpenWeatherClient.META_KEY, new JSONObject());
+                if (OpenMeteoConfig.isOpenMeteo(context)) current.put("_openMeteo", new JSONObject());
+                check(publisher.publish(current, null, null, null, ZoneId.of("Europe/Brussels"),
+                        pin.name, scope.widgetLocationScope(), prefs)
+                        && WidgetConfiguration.snapshotMatches(context, prefs, pin),
+                        "pinned widget matches " + provider);
+                current.remove(OpenWeatherClient.META_KEY);
+                current.put("_openMeteo", new JSONObject());
+                check(publisher.publish(current, null, null, null, ZoneId.of("Europe/Brussels"),
+                        pin.name, scope.widgetLocationScope(), prefs)
+                        && WidgetConfiguration.snapshotMatches(context, prefs, pin)
+                        && prefs.getBoolean(WeatherWidgetProvider.KEY_OPEN_METEO, false),
+                        "fallback retains requested scope and actual source for " + provider);
+            }
+        } finally {
+            restore(prefs, original);
+        }
+    }
+
     private void check(boolean passed, String message) {
         checks++;
         if (!passed) throw new AssertionError(message);
@@ -687,8 +721,14 @@ public final class SettingsWidgetRegression extends Instrumentation {
             check(OpenMeteoConfig.isOpenWeather(context)
                             && OpenMeteoConfig.isPrecipitationOpenWeather(context)
                             && OpenMeteoConfig.OPEN_WEATHER.equals(OpenMeteoConfig.cacheScope(context))
-                            && OpenMeteoConfig.OPEN_WEATHER.equals(OpenMeteoConfig.precipitationCacheScope(context)),
+                            && OpenMeteoConfig.OPEN_WEATHER_RAIN_SCOPE.equals(OpenMeteoConfig.precipitationCacheScope(context)),
                     "OpenMeteoConfig round-trips OpenWeather 4.0 provider and cache scopes");
+            checkProviderSnapshots(context);
+            OpenMeteoConfig.setProvider(context, OpenMeteoConfig.GOOGLE);
+            OpenMeteoConfig.selectKeyFreeProvider(context, true);
+            check(OpenMeteoConfig.isGoogle(context) && OpenMeteoConfig.isPrecipitationOpenMeteo(context),
+                    "rain-only setup preserves the weather provider");
+            OpenMeteoConfig.setProvider(context, OpenMeteoConfig.OPEN_WEATHER);
 
             ApiKeyPool.saveAll(context, ApiKeyPool.Provider.OPEN_WEATHER, java.util.Collections.emptyList(), "");
             ApiKeyPool.KeyEntry k1 = ApiKeyPool.addKey(

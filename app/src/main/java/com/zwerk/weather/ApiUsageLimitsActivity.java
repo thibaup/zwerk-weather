@@ -106,10 +106,10 @@ public final class ApiUsageLimitsActivity extends Activity {
                 ApiRequestBudgetManager.profileLabel(this)).toUpperCase(Locale.getDefault()));
         addProfile(page, "Off", "No local cap; usage is still counted.",
                 ApiRequestBudgetManager.PROFILE_OFF);
-        addProfile(page, "Conservative", "Weather/Air Quality 8,000/mo · Pollen 4,000/mo.",
+        addProfile(page, "Conservative", "Weather Essentials/Air Quality 8,000/mo · Weather Pro/Pollen 4,000/mo.",
                 ApiRequestBudgetManager.PROFILE_CONSERVATIVE);
         addProfile(page, "Google free tier",
-                "Weather/Air Quality 10,000/mo · Pollen 5,000/mo · local pacing uses Pacific time.",
+                "Weather Essentials/Air Quality 10,000/mo · Weather Pro/Pollen 5,000/mo · Pacific time.",
                 ApiRequestBudgetManager.PROFILE_GOOGLE_FREE);
 
         addHeading(page, "GOOGLE USAGE & LIMITS");
@@ -226,6 +226,13 @@ public final class ApiUsageLimitsActivity extends Activity {
         counters.setLineSpacing(dp(5), 1f);
         counters.setPadding(0, dp(11), 0, 0);
         card.addView(counters);
+        if (usage.legacyToday > 0 || usage.legacyMonth > 0) {
+            TextView legacy = text(String.format(Locale.getDefault(), UiTranslations.text(this,
+                    "Unclassified old weather usage: %,d today · %,d this month. Reserved against both weather limits until reset."),
+                    usage.legacyToday, usage.legacyMonth), 12f, SECONDARY);
+            legacy.setPadding(0, dp(8), 0, 0);
+            card.addView(legacy);
+        }
         java.util.List<ApiKeyPool.KeyEntry> googleKeys =
                 ApiKeyPool.list(this, ApiKeyPool.Provider.GOOGLE);
         if (googleKeys.size() > 1) {
@@ -237,6 +244,9 @@ public final class ApiUsageLimitsActivity extends Activity {
                 perKey.append(entry.label).append(" (").append(entry.maskedTail()).append("): ")
                         .append(String.format(Locale.getDefault(), "%,d / %s today",
                                 keyUsage.today, dailyLimitLabel(usage.limits.daily)));
+                if (keyUsage.legacyToday > 0) {
+                    perKey.append(String.format(Locale.getDefault(), " (+%,d unclassified)", keyUsage.legacyToday));
+                }
             }
             TextView keyView = text(perKey.toString(), 12f, SECONDARY);
             keyView.setPadding(0, dp(8), 0, 0);

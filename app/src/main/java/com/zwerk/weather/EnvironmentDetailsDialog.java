@@ -276,15 +276,16 @@ final class EnvironmentDetailsDialog {
                 dialog.dismiss();
                 return;
             }
-            scrim.animate().cancel();
-            sheet.animate().cancel();
-            scrim.animate()
+            ViewMotion.of(scrim).cancel();
+            ViewMotion.of(sheet).cancel();
+            ViewMotion.of(scrim)
                     .alpha(0f)
                     .setDuration(200L)
                     .setInterpolator(SHEET_EXIT_INTERPOLATOR)
                     .start();
-            sheet.animate()
-                    .translationY(dp(120))
+            ViewMotion.of(sheet)
+                    // A sheet that was dragged further down must keep moving down.
+                    .translationY(Math.max(dp(120), sheet.getTranslationY() + dp(60)))
                     .alpha(0f)
                     .scaleX(0.97f)
                     .scaleY(0.97f)
@@ -321,8 +322,8 @@ final class EnvironmentDetailsDialog {
         dialog.setOnDismissListener(ignored -> {
             recycleDragTracker.run();
             releaseModalPause.run();
-            scrim.animate().cancel();
-            sheet.animate().cancel();
+            ViewMotion.of(scrim).cancel();
+            ViewMotion.of(sheet).cancel();
             host.removePageGlassDrawables(root);
         });
         dialog.setContentView(root, new ViewGroup.LayoutParams(-1, -1));
@@ -331,7 +332,27 @@ final class EnvironmentDetailsDialog {
         modalPaused[0] = true;
         host.setModalSheetVisible(true);
         ActivityChrome.configureFullscreenModalWindow(dialog);
-        ActivityChrome.registerDialogBackCallback(dialog, dismissAnimated);
+        ActivityChrome.registerDialogBackCallback(dialog, dismissAnimated,
+                new ActivityChrome.BackPreview() {
+                    @Override public void onProgress(float progress) {
+                        if (dismissing[0] || !animationsAllowed) return;
+                        float eased = EASE_OUT.getInterpolation(progress);
+                        ViewMotion.of(scrim).cancel();
+                        ViewMotion.of(sheet).cancel();
+                        sheet.setAlpha(1f);
+                        sheet.setScaleX(1f - 0.03f * eased);
+                        sheet.setScaleY(1f - 0.03f * eased);
+                        sheet.setTranslationY(dp(56) * eased);
+                        scrim.setAlpha(1f - 0.35f * eased);
+                    }
+
+                    @Override public void onCancelled() {
+                        if (dismissing[0] || !animationsAllowed) return;
+                        ViewMotion.of(sheet).translationY(0f).scaleX(1f).scaleY(1f)
+                                .setDuration(220L).setInterpolator(EASE_OUT).start();
+                        ViewMotion.of(scrim).alpha(1f).setDuration(220L).setInterpolator(EASE_OUT).start();
+                    }
+                });
 
         if (animationsAllowed) {
             prepareAndRunEntranceAnimation(scrim, sheet, staggerTargets, airQuality);
@@ -358,12 +379,12 @@ final class EnvironmentDetailsDialog {
                 if (sheet.getViewTreeObserver().isAlive()) {
                     sheet.getViewTreeObserver().removeOnPreDrawListener(this);
                 }
-                scrim.animate()
+                ViewMotion.of(scrim)
                         .alpha(1f)
                         .setDuration(260L)
                         .setInterpolator(EASE_OUT)
                         .start();
-                sheet.animate()
+                ViewMotion.of(sheet)
                         .translationY(0f)
                         .alpha(1f)
                         .scaleX(1f)
@@ -373,7 +394,7 @@ final class EnvironmentDetailsDialog {
                         .start();
                 for (int i = 0; i < animatedTargetCount; i++) {
                     View target = staggerTargets.get(i);
-                    target.animate()
+                    ViewMotion.of(target)
                             .translationY(0f)
                             .alpha(1f)
                             .setStartDelay(Math.min(340L, 70L + i * 45L))
@@ -447,9 +468,9 @@ final class EnvironmentDetailsDialog {
                         dismissAction.run();
                     } else if (finalDy > 0f) {
                         if (animationsAllowed) {
-                            sheet.animate().translationY(0f).setDuration(220L)
+                            ViewMotion.of(sheet).translationY(0f).setDuration(220L)
                                     .setInterpolator(EASE_OUT).start();
-                            scrim.animate().alpha(1f).setDuration(220L)
+                            ViewMotion.of(scrim).alpha(1f).setDuration(220L)
                                     .setInterpolator(EASE_OUT).start();
                         } else {
                             sheet.setTranslationY(0f);
@@ -600,8 +621,8 @@ final class EnvironmentDetailsDialog {
                 dialog.dismiss();
                 return;
             }
-            scrim.animate().alpha(0f).setDuration(180L).setInterpolator(SHEET_EXIT_INTERPOLATOR).start();
-            scroller.animate().alpha(0f).scaleX(0.95f).scaleY(0.95f)
+            ViewMotion.of(scrim).alpha(0f).setDuration(180L).setInterpolator(SHEET_EXIT_INTERPOLATOR).start();
+            ViewMotion.of(scroller).alpha(0f).scaleX(0.95f).scaleY(0.95f)
                     .setDuration(180L).setInterpolator(SHEET_EXIT_INTERPOLATOR)
                     .setListener(new AnimatorListenerAdapter() {
                         @Override
@@ -629,8 +650,8 @@ final class EnvironmentDetailsDialog {
         });
         dialog.setOnDismissListener(ignored -> {
             releaseModalPause.run();
-            scrim.animate().cancel();
-            scroller.animate().cancel();
+            ViewMotion.of(scrim).cancel();
+            ViewMotion.of(scroller).cancel();
         });
 
         dialog.setContentView(root, new ViewGroup.LayoutParams(-1, -1));
@@ -651,8 +672,8 @@ final class EnvironmentDetailsDialog {
                     if (scroller.getViewTreeObserver().isAlive()) {
                         scroller.getViewTreeObserver().removeOnPreDrawListener(this);
                     }
-                    scrim.animate().alpha(1f).setDuration(220L).setInterpolator(EASE_OUT).start();
-                    scroller.animate().alpha(1f).scaleX(1f).scaleY(1f)
+                    ViewMotion.of(scrim).alpha(1f).setDuration(220L).setInterpolator(EASE_OUT).start();
+                    ViewMotion.of(scroller).alpha(1f).scaleX(1f).scaleY(1f)
                             .setDuration(280L).setInterpolator(SHEET_ENTER_INTERPOLATOR).start();
                     return true;
                 }
@@ -734,6 +755,9 @@ final class EnvironmentDetailsDialog {
         JSONArray times = hourly == null ? null : hourly.optJSONArray("time");
         String currentTime = current == null ? "" : current.optString("time", "");
         if (times == null) return;
+        // A cached response can be hours old, so start at the hour it is now at the location.
+        String currentHour = localHour(raw.optInt("utc_offset_seconds", Integer.MIN_VALUE));
+        if (currentHour.compareTo(currentTime) > 0) currentTime = currentHour;
         ArrayList<HourlyAqiPoint> points = new ArrayList<>();
         String aqiKey = useEuropean ? "european_aqi" : "us_aqi";
         for (int i = 0; i < times.length() && points.size() < 24; i++) {
@@ -756,6 +780,23 @@ final class EnvironmentDetailsDialog {
                     label, rounded, cat, airQualityColor(rounded, metricScale), index));
         }
         addHourlyAqiSection(panel, points, animationsAllowed, staggerTargets);
+    }
+
+    private static String localHour(int utcOffsetSeconds) {
+        if (Math.abs((long) utcOffsetSeconds) > 18L * 3600L) return "";
+        return java.time.LocalDateTime.now(java.time.ZoneOffset.ofTotalSeconds(utcOffsetSeconds))
+                .truncatedTo(java.time.temporal.ChronoUnit.HOURS)
+                .format(java.time.format.DateTimeFormatter.ofPattern(
+                        "yyyy-MM-dd'T'HH:mm", java.util.Locale.ROOT));
+    }
+
+    private static boolean hourHasPassed(String startTime) {
+        try {
+            return java.time.OffsetDateTime.parse(startTime).toInstant()
+                    .plusSeconds(3600L).isBefore(java.time.Instant.now());
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     private void addAirQualityDialogContent(
@@ -855,7 +896,8 @@ final class EnvironmentDetailsDialog {
         ArrayList<HourlyAqiPoint> points = new ArrayList<>();
         for (int i = 0; i < hours.length(); i++) {
             JSONObject hour = hours.optJSONObject(i);
-            if (hour == null) continue;
+            if (hour == null || hourHasPassed(
+                    WeatherActivityFoundation.stringValue(hour, "dateTime"))) continue;
             JSONObject hourIndex = universalAqiIndex(hour.optJSONArray("indexes"));
             Double val = WeatherActivityFoundation.numberValue(hourIndex, "aqi");
             String time = formatEnvironmentalHour(
@@ -1096,10 +1138,10 @@ final class EnvironmentDetailsDialog {
                     }
                     String nextBody = texts.get(idx);
                     if (animationsAllowed) {
-                        body.animate().cancel();
-                        body.animate().alpha(0f).setDuration(90L).withEndAction(() -> {
+                        ViewMotion.of(body).cancel();
+                        ViewMotion.of(body).alpha(0f).setDuration(90L).withEndAction(() -> {
                             body.setText(nextBody);
-                            body.animate().alpha(1f).setDuration(140L).start();
+                            ViewMotion.of(body).alpha(1f).setDuration(140L).start();
                         }).start();
                     } else {
                         body.setText(nextBody);
@@ -1677,7 +1719,7 @@ final class EnvironmentDetailsDialog {
         int generation = (rawGen instanceof Integer ? (Integer) rawGen : 0) + 1;
         breakdownHost.setTag(generation);
         for (int i = 0; i < breakdownHost.getChildCount(); i++) {
-            breakdownHost.getChildAt(i).animate().cancel();
+            ViewMotion.of(breakdownHost.getChildAt(i)).cancel();
         }
         if (!animationsAllowed || breakdownHost.getChildCount() == 0) {
             View next = buildPollenDayBreakdown(day, animationsAllowed);
@@ -1687,8 +1729,8 @@ final class EnvironmentDetailsDialog {
             return;
         }
         View current = breakdownHost.getChildAt(0);
-        current.animate().cancel();
-        current.animate()
+        ViewMotion.of(current).cancel();
+        ViewMotion.of(current)
                 .alpha(0f)
                 .setDuration(110L)
                 .withEndAction(() -> {
@@ -1701,7 +1743,7 @@ final class EnvironmentDetailsDialog {
                     View next = buildPollenDayBreakdown(day, animationsAllowed);
                     next.setAlpha(0f);
                     breakdownHost.addView(next, new FrameLayout.LayoutParams(-1, -2));
-                    next.animate().alpha(1f).setDuration(170L).setInterpolator(EASE_OUT).start();
+                    ViewMotion.of(next).alpha(1f).setDuration(170L).setInterpolator(EASE_OUT).start();
                 })
                 .start();
     }

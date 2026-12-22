@@ -45,7 +45,7 @@ final class PrecipitationForecast {
             JSONObject next;
             try {
                 next = request.get(address + "&pageToken=" + URLEncoder.encode(token, "UTF-8"));
-            } catch (InterruptedException | GoogleWeatherQuota.LimitException stop) {
+            } catch (InterruptedException | GoogleWeatherQuota.LimitException | GoogleWeatherQuota.AccessException stop) {
                 throw stop;
             } catch (Exception unavailable) {
                 if (merged.length() == 0) throw unavailable;

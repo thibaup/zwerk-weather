@@ -618,5 +618,9 @@
   "Minor": "Vähäinen",
   "Loading Open-Meteo forecast…": "Ladataan Open-Meteon ennustetta…",
   "Loading Google Weather data…": "Ladataan Google Weatherin tietoja…",
-  "Google Weather data loaded": "Google Weatherin tiedot ladattu"
+  "Google Weather data loaded": "Google Weatherin tiedot ladattu",
+  "Reorder": "Järjestä uudelleen",
+  "Move earlier": "Siirrä aiemmaksi",
+  "Move later": "Siirrä myöhemmäksi",
+  "Moved": "Siirretty"
 }

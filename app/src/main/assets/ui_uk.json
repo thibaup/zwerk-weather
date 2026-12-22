@@ -618,5 +618,9 @@
   "Minor": "Незначна",
   "Loading Open-Meteo forecast…": "Завантаження прогнозу Open-Meteo…",
   "Loading Google Weather data…": "Завантаження даних Google Weather…",
-  "Google Weather data loaded": "Дані Google Weather завантажено"
+  "Google Weather data loaded": "Дані Google Weather завантажено",
+  "Reorder": "Змінити порядок",
+  "Move earlier": "Перемістити ближче до початку",
+  "Move later": "Перемістити ближче до кінця",
+  "Moved": "Переміщено"
 }

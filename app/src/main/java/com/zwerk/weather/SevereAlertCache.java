@@ -23,9 +23,9 @@ final class SevereAlertCache {
         this.context = app == null ? context : app;
     }
 
-    static String key(double lat, double lon, String language) {
+    static String key(double lat, double lon, String language, String provider) {
         return Double.toHexString(lat) + "|" + Double.toHexString(lon) + "|"
-                + (language == null ? "" : language);
+                + (language == null ? "" : language) + "|" + provider;
     }
 
     static final class Entry {
@@ -71,15 +71,15 @@ final class SevereAlertCache {
         }
     }
 
-    Entry read(double lat, double lon, String language) {
+    Entry read(double lat, double lon, String language, String provider) {
         cleanup();
-        File file = fileFor(lat, lon, language);
+        File file = fileFor(lat, lon, language, provider);
         if (!file.isFile()) return null;
         try {
             JSONObject root = new JSONObject(new String(
                     new AtomicFile(file).readFully(), StandardCharsets.UTF_8));
             if (root.optInt("schema") != 1
-                    || !key(lat, lon, language).equals(root.optString("key"))) return null;
+                    || !key(lat, lon, language, provider).equals(root.optString("key"))) return null;
             Entry entry = new Entry(root.optJSONObject("response"),
                     root.optLong("fetchedAtMillis"));
             if (entry.response != null && entry.fresh()) return entry;
@@ -88,16 +88,16 @@ final class SevereAlertCache {
         return null;
     }
 
-    void write(double lat, double lon, String language, JSONObject response) {
+    void write(double lat, double lon, String language, String provider, JSONObject response) {
         if (response == null) return;
         cleanup();
-        File file = fileFor(lat, lon, language);
+        File file = fileFor(lat, lon, language, provider);
         AtomicFile atomic = new AtomicFile(file);
         FileOutputStream out = null;
         try {
             JSONObject root = new JSONObject();
             root.put("schema", 1);
-            root.put("key", key(lat, lon, language));
+            root.put("key", key(lat, lon, language, provider));
             root.put("fetchedAtMillis", System.currentTimeMillis());
             root.put("response", response);
             out = atomic.startWrite();
@@ -108,8 +108,8 @@ final class SevereAlertCache {
         }
     }
 
-    private File fileFor(double lat, double lon, String language) {
-        String identity = key(lat, lon, language);
+    private File fileFor(double lat, double lon, String language, String provider) {
+        String identity = key(lat, lon, language, provider);
         return new File(context.getCacheDir(), PREFIX + CacheKeys.sha256Hex16(identity) + ".json");
     }
 }

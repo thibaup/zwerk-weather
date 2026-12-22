@@ -1,5 +1,7 @@
 package com.zwerk.weather;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.Dialog;
@@ -27,12 +29,14 @@ import android.text.style.ForegroundColorSpan;
 import android.text.style.RelativeSizeSpan;
 import android.view.Gravity;
 import android.view.MotionEvent;
-import android.view.ViewConfiguration;
+import android.view.VelocityTracker;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -106,23 +110,28 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
     private FrameLayout modeSwitchHolder;
     private LinearLayout modeSwitchLabels;
     private View modeSwitchThumb;
-    private ValueAnimator modeSwitchAnimator;
     private float modeSwitchProgress;
     private static final long STATUS_AGE_REFRESH_INTERVAL_MILLIS = 60_000L;
     private int activeModalSheets;
     private float forecastSheetBackdropReveal;
     private final Handler statusAgeHandler = new Handler(Looper.getMainLooper());
     private boolean statusAgeRefreshRunning;
+    private long deviceLocationChosenAt;
+    private boolean returningFromLocationSettings;
     private final Runnable statusAgeRefresh = new Runnable() {
         @Override public void run() {
             if (!statusAgeRefreshRunning) return;
-            if (OpenMeteoForecastClient.pruneElapsedHourly(lastHourlyWeather, Instant.now())) {
+            Instant now = Instant.now();
+            boolean hoursChanged = OpenMeteoForecastClient.pruneElapsedHourly(lastHourlyWeather, now);
+            if (hoursChanged || (displayedForecastDate != null && !displayedForecastDate.equals(
+                    now.atZone(responseZone(lastCurrentWeather, lastHourlyWeather, lastDailyWeather)).toLocalDate()))) {
                 rerenderLastWeather();
             }
             if (radarPageView != null && selectedForecastPage == PAGE_RADAR) {
                 radarPageView.updateMapTheme();
                 radarPageView.refreshStatusLabel();
             }
+            if (selectedForecastPage == PAGE_PRECIPITATION) refreshRainNowMarker();
             if (statusShowsDataAge()) notifyActiveForecastStatusChanged();
             statusAgeHandler.postDelayed(this, STATUS_AGE_REFRESH_INTERVAL_MILLIS);
         }
@@ -135,6 +144,7 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
 
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        BlurTier.readDebugOverrides(getIntent());
         getWindow().getDecorView().post(() -> WidgetPreviews.publish(this));
         recordSupportPromptLaunch();
         RainAlertManager.reconcile(this);
@@ -358,7 +368,7 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
         refreshIndicator = new RefreshIndicatorView(this);
         refreshIndicator.setVisibility(View.INVISIBLE);
         FrameLayout.LayoutParams refreshLp = new FrameLayout.LayoutParams(
-                Math.min(dp(196), getResources().getDisplayMetrics().widthPixels - dp(48)),
+                Math.min(refreshIndicator.preferredWidth(), getResources().getDisplayMetrics().widthPixels - dp(48)),
                 dp(42),
                 Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         refreshLp.topMargin = dp(72);
@@ -614,10 +624,10 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
 
     private void animateLocationHeader(int direction) {
         if (locationArea == null || !animationsAllowed()) return;
-        locationArea.animate().cancel();
+        ViewMotion.of(locationArea).cancel();
         locationArea.setAlpha(0.65f);
         locationArea.setTranslationX(direction > 0 ? -dp(14) : dp(14));
-        locationArea.animate()
+        ViewMotion.of(locationArea)
                 .translationX(0f)
                 .alpha(1f)
                 .setDuration(180L)
@@ -668,7 +678,7 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
         toggleChromeForFullscreen(toolbar, !next, duration);
         toggleChromeForFullscreen(modeSwitchHolder, !next, duration);
         if (headerGlass != null) {
-            headerGlass.animate().cancel();
+            ViewMotion.of(headerGlass).cancel();
             headerGlass.setAlpha(1f);
             headerGlass.setVisibility(selectedForecastPage == PAGE_RADAR || next
                     ? View.GONE : View.VISIBLE);
@@ -678,19 +688,19 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
 
     private void toggleChromeForFullscreen(View view, boolean visible, long duration) {
         if (view == null) return;
-        view.animate().cancel();
+        ViewMotion.of(view).cancel();
         if (visible) {
             view.setVisibility(View.VISIBLE);
             if (duration <= 0L) {
                 view.setAlpha(1f);
             } else {
-                view.animate().alpha(1f).setDuration(duration).withEndAction(null).start();
+                ViewMotion.of(view).alpha(1f).setDuration(duration).withEndAction(null).start();
             }
         } else if (duration <= 0L) {
             view.setAlpha(0f);
             view.setVisibility(View.GONE);
         } else {
-            view.animate().alpha(0f).setDuration(duration)
+            ViewMotion.of(view).alpha(0f).setDuration(duration)
                     .withEndAction(() -> view.setVisibility(View.GONE))
                     .start();
         }
@@ -904,6 +914,10 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
         }
     }
 
+    /** Quick start and long, soft landing for page changes that begin at rest. */
+    private static final android.view.animation.Interpolator PAGE_INTERPOLATOR =
+            new android.view.animation.PathInterpolator(0.25f, 0.1f, 0.1f, 1f);
+
     /** Slides each complete page while keeping the location header and dock stationary. */
     private final class ForecastSwipeLayout extends FrameLayout {
         private final int touchSlop;
@@ -912,13 +926,17 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
         private boolean candidate;
         private boolean swiping;
         private boolean settling;
-        private int animationGeneration;
+        private int settleTarget;
+        private float pageOffset;
+        private ValueAnimator settleAnimator;
+        private VelocityTracker velocity;
+        private final float minimumFlingVelocity;
 
         void cancelAndSnap() {
-            animationGeneration++;
             candidate = false;
             swiping = false;
             settling = false;
+            recycleVelocity();
             cancelPageAnimations();
             if (forecastPageHost instanceof ForecastPageHost) {
                 ((ForecastPageHost) forecastPageHost).setTransitioning(false);
@@ -927,27 +945,67 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
         }
 
         private void cancelPageAnimations() {
-            for (int page = PAGE_OVERVIEW; page <= PAGE_SETTINGS; page++) {
-                View child = forecastPage(page);
-                if (child != null) child.animate().withEndAction(null).cancel();
-            }
-            if (modeSwitchAnimator != null) {
-                modeSwitchAnimator.cancel();
-                modeSwitchAnimator = null;
-            }
+            ValueAnimator running = settleAnimator;
+            settleAnimator = null;
+            if (running != null) running.cancel();
         }
 
         ForecastSwipeLayout(Context context) {
             super(context);
             touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
+            minimumFlingVelocity = 320f * getResources().getDisplayMetrics().density;
+        }
+
+        private void trackVelocity(MotionEvent event) {
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) recycleVelocity();
+            if (velocity == null) velocity = VelocityTracker.obtain();
+            velocity.addMovement(event);
+        }
+
+        private void recycleVelocity() {
+            if (velocity != null) velocity.recycle();
+            velocity = null;
+        }
+
+        private boolean isAdjacent(int page) {
+            return page == adjacentForecastPage(1) || page == adjacentForecastPage(-1);
+        }
+
+        /** Catches a page that is still sliding, so quick swipes flow into each other. */
+        private boolean grabSettlingPage(MotionEvent event) {
+            if (!settling) return false;
+            float width = Math.max(1, getWidth());
+            if (settleTarget != selectedForecastPage && Math.abs(pageOffset) > width / 2f) {
+                // Mostly there: this is the current page now, so the next flick goes one further.
+                int arrived = settleTarget;
+                float rest = pageOffset + (arrived > selectedForecastPage ? width : -width);
+                boolean neighbours = isAdjacent(arrived);
+                finishModeChange(arrived);
+                if (!neighbours) return false;
+                swiping = true;
+                startX = event.getX() - rest;
+                startY = event.getY();
+                applyPageDrag(rest);
+                return true;
+            }
+            if (!isAdjacent(transitionTargetPage)) return false;
+            ValueAnimator running = settleAnimator;
+            settleAnimator = null;
+            if (running != null) running.cancel();
+            settling = false;
+            swiping = true;
+            startX = event.getX() - pageOffset;
+            startY = event.getY();
+            return true;
         }
 
         @Override
         public boolean onInterceptTouchEvent(MotionEvent event) {
             if (radarFullscreen) return false;
+            trackVelocity(event);
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
-                    if (settling) return true;
+                    if (grabSettlingPage(event) || settling) return true;
                     startX = event.getX();
                     startY = event.getY();
                     swiping = false;
@@ -963,6 +1021,8 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
                     candidate = false;
                     swiping = Math.abs(dx) > Math.abs(dy) * 1.5f
                             && adjacentForecastPage(dx < 0f ? 1 : -1) >= 0;
+                    // Start from here, or the page would jump by the touch slop.
+                    if (swiping) startX = event.getX();
                     return swiping;
                 case MotionEvent.ACTION_POINTER_DOWN:
                 case MotionEvent.ACTION_UP:
@@ -979,68 +1039,101 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
         public boolean onTouchEvent(MotionEvent event) {
             if (settling) return true;
             if (!swiping) return super.onTouchEvent(event);
+            if (event.getActionMasked() != MotionEvent.ACTION_DOWN) trackVelocity(event);
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_MOVE:
-                    float dragX = directionalTranslation(event.getX() - startX);
-                    applyPageDrag(dragX);
+                    applyPageDrag(directionalTranslation(event.getX() - startX));
                     break;
                 case MotionEvent.ACTION_POINTER_DOWN:
                 case MotionEvent.ACTION_CANCEL:
                     swiping = false;
-                    settleBack();
+                    recycleVelocity();
+                    settleBack(0f);
                     break;
                 case MotionEvent.ACTION_UP:
                     swiping = false;
-                    float dx = event.getX() - startX;
-                    float dy = event.getY() - startY;
-                    if (Math.abs(dx) >= Math.max(dp(64), touchSlop * 2)
-                            && Math.abs(dx) > Math.abs(dy) * 1.5f
-                            && adjacentForecastPage(dx < 0f ? 1 : -1) >= 0) {
-                        animateModeChange(adjacentForecastPage(dx < 0f ? 1 : -1));
-                    } else {
-                        settleBack();
+                    float speed = 0f;
+                    if (velocity != null) {
+                        velocity.computeCurrentVelocity(1000);
+                        speed = velocity.getXVelocity();
                     }
+                    recycleVelocity();
+                    float dx = directionalTranslation(event.getX() - startX);
+                    int target = adjacentForecastPage(dx < 0f ? 1 : -1);
+                    boolean flung = Math.abs(speed) >= minimumFlingVelocity;
+                    boolean sameWay = speed < 0f == dx < 0f;
+                    // A flick decides by direction; a slow release decides by distance.
+                    boolean commit = target >= 0 && dx != 0f
+                            && (flung ? sameWay : Math.abs(dx) >= Math.max(dp(64), touchSlop * 2));
+                    if (commit) settleTo(target, speed);
+                    else settleBack(speed);
                     break;
             }
             return true;
         }
 
         void animateModeChange(int targetPage) {
-            if (settling || selectedForecastPage == targetPage
-                    || !forecastPageEnabled(targetPage)
+            if (!forecastPageEnabled(targetPage)
                     || overviewPageContent == null || precipitationPageContent == null
                     || radarPageContent == null) return;
-            settling = true;
-            final int generation = ++animationGeneration;
+            if (settling) {
+                if (settleTarget == targetPage) return;
+                // Finish the running slide at once, so a quick second tap is never lost.
+                ValueAnimator running = settleAnimator;
+                if (running != null) running.end();
+            }
+            if (settling || selectedForecastPage == targetPage) return;
+            settleTo(targetPage, 0f);
+        }
+
+        private void settleTo(int targetPage, float speed) {
             candidate = false;
             swiping = false;
-            float width = Math.max(1, getWidth());
-            View outgoing = forecastPage(selectedForecastPage);
-            View incoming = forecastPage(targetPage);
-            if (incoming.getVisibility() != View.VISIBLE
+            if (forecastPage(targetPage).getVisibility() != View.VISIBLE
                     || transitionTargetPage != targetPage) preparePageDrag(targetPage);
-            float outgoingTarget = targetPage > selectedForecastPage ? -width : width;
-            float incomingStart = -outgoingTarget;
-            if (Math.abs(incoming.getTranslationX()) < 1f) incoming.setTranslationX(incomingStart);
-            float remaining = Math.abs(outgoingTarget - outgoing.getTranslationX()) / width;
-            long duration = animationsAllowed()
-                    ? Math.max(110L, Math.round(240L * Math.min(1f, remaining))) : 0L;
-            animateModeSwitchProgress(forecastPagePosition(targetPage), duration);
-            outgoing.animate().cancel();
-            incoming.animate().cancel();
-            outgoing.animate()
-                    .translationX(outgoingTarget)
-                    .alpha(0.88f)
-                    .setDuration(duration)
-                    .withEndAction(() -> {
-                        if (generation == animationGeneration) finishModeChange(targetPage);
-                    })
-                    .start();
-            incoming.animate()
-                    .translationX(0f)
-                    .alpha(1f)
-                    .setDuration(duration)
-                    .start();
+            float width = Math.max(1, getWidth());
+            animatePageOffset(targetPage, targetPage > selectedForecastPage ? -width : width, speed,
+                    () -> finishModeChange(targetPage));
+        }
+
+        /** Slides both pages and the dock thumb from the current offset, keeping the finger's speed. */
+        private void animatePageOffset(int target, float to, float speed, Runnable onEnd) {
+            settling = true;
+            settleTarget = target;
+            float from = pageOffset;
+            float distance = Math.abs(to - from);
+            float width = Math.max(1, getWidth());
+            boolean carried = Math.abs(speed) >= minimumFlingVelocity && speed < 0f == to < from;
+            long duration;
+            android.animation.TimeInterpolator interpolator;
+            if (carried) {
+                // The curve starts at twice its average speed, which matches the release speed.
+                duration = Math.round(Math.max(140f, Math.min(320f, 2000f * distance / Math.abs(speed))));
+                interpolator = new DecelerateInterpolator();
+            } else {
+                duration = Math.round(180f + 140f * Math.min(1f, distance / width));
+                interpolator = PAGE_INTERPOLATOR;
+            }
+            if (!animationsAllowed() || distance < 1f) {
+                applyPageOffset(to);
+                onEnd.run();
+                return;
+            }
+            ValueAnimator animator = ValueAnimator.ofFloat(from, to);
+            settleAnimator = animator;
+            animator.setDuration(duration);
+            animator.setInterpolator(interpolator);
+            AnimationPace.paceAnimator(getContext(), animator, this, animation -> {
+                if (settleAnimator == animation) applyPageOffset((float) animation.getAnimatedValue());
+            });
+            animator.addListener(new AnimatorListenerAdapter() {
+                @Override public void onAnimationEnd(Animator animation) {
+                    if (settleAnimator != animation) return;
+                    settleAnimator = null;
+                    onEnd.run();
+                }
+            });
+            animator.start();
         }
 
         private float directionalTranslation(float dx) {
@@ -1048,43 +1141,25 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
             return adjacentForecastPage(-1) >= 0 ? dx : 0f;
         }
 
-        private void settleBack() {
+        private void settleBack(float speed) {
             if (overviewPageContent == null || transitionTargetPage == selectedForecastPage) {
                 resetPagePositions();
                 return;
             }
-            settling = true;
-            final int generation = ++animationGeneration;
-            long duration = animationsAllowed() ? 170L : 0L;
-            animateModeSwitchProgress(forecastPagePosition(selectedForecastPage), duration);
-            float width = Math.max(1, getWidth());
-            View current = forecastPage(selectedForecastPage);
             View adjacent = forecastPage(transitionTargetPage);
-            float adjacentTarget = transitionTargetPage > selectedForecastPage ? width : -width;
-            current.animate().cancel();
-            adjacent.animate().cancel();
-            current.animate()
-                    .translationX(0f)
-                    .alpha(1f)
-                    .setDuration(duration)
-                    .withEndAction(() -> {
-                        if (generation != animationGeneration) return;
-                        animationGeneration++;
-                        cancelPageAnimations();
-                        adjacent.setTranslationX(adjacentTarget);
-                        adjacent.setAlpha(1f);
-                        adjacent.setTranslationY(0f);
-                        adjacent.setVisibility(View.INVISIBLE);
-                        ((ForecastPageHost) forecastPageHost).setTransitioning(false);
-                        transitionTargetPage = selectedForecastPage;
-                        updateTileWeatherPauseState();
-                        settling = false;
-                        setModeSwitchProgress(forecastPagePosition(selectedForecastPage));
-                        resetForecastGlassCaptures();
-                    })
-                    .start();
-            adjacent.animate().translationX(adjacentTarget).alpha(0.88f)
-                    .setDuration(duration).start();
+            animatePageOffset(selectedForecastPage, 0f, speed, () -> {
+                cancelPageAnimations();
+                adjacent.setTranslationX(0f);
+                adjacent.setTranslationY(0f);
+                adjacent.setVisibility(View.INVISIBLE);
+                ((ForecastPageHost) forecastPageHost).setTransitioning(false);
+                transitionTargetPage = selectedForecastPage;
+                pageOffset = 0f;
+                updateTileWeatherPauseState();
+                settling = false;
+                setModeSwitchProgress(forecastPagePosition(selectedForecastPage));
+                resetForecastGlassCaptures();
+            });
         }
 
         private void preparePageDrag(int targetPage) {
@@ -1103,36 +1178,46 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
             adjacent.setVisibility(View.VISIBLE);
             adjacent.setTranslationY(mainScroll == null ? 0f : mainScroll.getScrollY());
             ((ForecastPageHost) forecastPageHost).setTransitioning(true);
+            pageOffset = 0f;
             current.setTranslationX(0f);
-            current.setAlpha(1f);
             adjacent.setTranslationX(targetPage > selectedForecastPage ? width : -width);
-            adjacent.setAlpha(0.88f);
             updateTileWeatherPauseState();
             resetForecastGlassCaptures();
         }
 
         private void applyPageDrag(float dx) {
+            if (dx == 0f) {
+                // Dragged back past the start on an edge page: rest exactly at zero.
+                applyPageOffset(0f);
+                return;
+            }
             int targetPage = adjacentForecastPage(dx < 0f ? 1 : -1);
-            if (targetPage < 0 || dx == 0f) return;
+            if (targetPage < 0) return;
             if (transitionTargetPage != targetPage
                     || forecastPage(targetPage).getVisibility() != View.VISIBLE) {
                 preparePageDrag(targetPage);
             }
+            applyPageOffset(dx);
+        }
+
+        // Pages keep full opacity: fading these tall, translucent pages needs a huge extra layer.
+        private void applyPageOffset(float offset) {
+            pageOffset = offset;
+            int targetPage = transitionTargetPage;
             float width = Math.max(1, getWidth());
-            float progress = Math.min(1f, Math.abs(dx) / width);
-            View current = forecastPage(selectedForecastPage);
-            View adjacent = forecastPage(targetPage);
-            current.setTranslationX(dx);
-            current.setAlpha(1f - (0.12f * progress));
-            adjacent.setTranslationX(dx + (targetPage > selectedForecastPage ? width : -width));
-            adjacent.setAlpha(0.88f + (0.12f * progress));
-            setModeSwitchProgress(forecastPagePosition(selectedForecastPage)
-                    + (targetPage > selectedForecastPage ? progress : -progress));
+            float progress = Math.min(1f, Math.abs(offset) / width);
+            forecastPage(selectedForecastPage).setTranslationX(offset);
+            if (targetPage != selectedForecastPage) {
+                forecastPage(targetPage).setTranslationX(
+                        offset + (targetPage > selectedForecastPage ? width : -width));
+            }
+            float from = forecastPagePosition(selectedForecastPage);
+            setModeSwitchProgress(from + (forecastPagePosition(targetPage) - from) * progress);
         }
 
         private void finishModeChange(int targetPage) {
-            animationGeneration++;
             cancelPageAnimations();
+            pageOffset = 0f;
             int previousPage = selectedForecastPage;
             switchForecastMode(targetPage);
             View active = forecastPage(targetPage);
@@ -1160,6 +1245,7 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
         void resetPagePositions() {
             if (overviewPageContent == null || precipitationPageContent == null
                     || radarPageContent == null || settling) return;
+            pageOffset = 0f;
             for (int page = PAGE_OVERVIEW; page <= PAGE_SETTINGS; page++) {
                 View candidate = forecastPage(page);
                 candidate.setTranslationX(0f);
@@ -1382,19 +1468,6 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
                         Math.abs(modeSwitchProgress - forecastPagePosition(PAGE_RADAR))));
     }
 
-    void animateModeSwitchProgress(float target, long duration) {
-        if (modeSwitchAnimator != null) modeSwitchAnimator.cancel();
-        if (duration <= 0L) {
-            setModeSwitchProgress(target);
-            return;
-        }
-        modeSwitchAnimator = ValueAnimator.ofFloat(modeSwitchProgress, target);
-        modeSwitchAnimator.setDuration(duration);
-        AnimationPace.paceAnimator(this, modeSwitchAnimator, forecastSwipeLayout, animator ->
-                setModeSwitchProgress((Float) animator.getAnimatedValue()));
-        modeSwitchAnimator.start();
-    }
-
     LinearLayout activeForecastPageContent() {
         if (selectedForecastPage == PAGE_SETTINGS) return settingsPageContent;
         if (selectedForecastPage == PAGE_DAILY) return dailyPageContent;
@@ -1579,8 +1652,7 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
     private void startStatusAgeRefresh() {
         statusAgeRefreshRunning = true;
         statusAgeHandler.removeCallbacks(statusAgeRefresh);
-        if (statusShowsDataAge()) notifyActiveForecastStatusChanged();
-        statusAgeHandler.postDelayed(statusAgeRefresh, STATUS_AGE_REFRESH_INTERVAL_MILLIS);
+        statusAgeRefresh.run();
     }
 
     private boolean statusShowsDataAge() {
@@ -1595,6 +1667,11 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
                 && parseInstant(lastCurrentWeather.optString("currentTime", null)) != null;
     }
 
+    @Override
+    boolean isRainPageVisible() {
+        return statusAgeRefreshRunning && selectedForecastPage == PAGE_PRECIPITATION;
+    }
+
     private void stopStatusAgeRefresh() {
         statusAgeRefreshRunning = false;
         statusAgeHandler.removeCallbacks(statusAgeRefresh);
@@ -1605,7 +1682,10 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
         restoreSavedForecastBeforeLocationCheck();
         boolean forceNetwork = forceNextWeatherLoad;
         forceNextWeatherLoad = false;
-        locationRefreshCoordinator.refresh(forceNetwork, true);
+        // Ask once. After a refusal, only choosing the device location asks again.
+        boolean mayAsk = !getSharedPreferences(UI_PREFS, MODE_PRIVATE)
+                .getBoolean(PREF_LOCATION_DECLINED, false);
+        locationRefreshCoordinator.refresh(forceNetwork, mayAsk);
     }
 
     void showApiKeySetupDialog() {
@@ -1613,6 +1693,17 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
     }
 
     void showApiKeySetupDialog(String targetProvider) {
+        showApiKeySetupDialog(targetProvider, false);
+    }
+
+    private void finishRainSetup() {
+        invalidateRainOnly();
+        WidgetRefreshManager.reconcile(this);
+        RainAlertManager.checkSoon(this);
+        if (precipitationMode) ensureMinuteForecast(true);
+    }
+
+    void showApiKeySetupDialog(String targetProvider, boolean rainOnly) {
         if (apiKeySetupDialog != null && apiKeySetupDialog.isShowing()) return;
         final boolean forOpenWeather = OpenMeteoConfig.OPEN_WEATHER.equals(targetProvider);
         final ApiKeyPool.Provider poolProvider = forOpenWeather
@@ -1641,7 +1732,7 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        TextView title = text("Set up Zwerk Weather", 23, false, WHITE);
+        TextView title = text(rainOnly ? "Rain source" : "Set up Zwerk Weather", 23, false, WHITE);
         title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         panel.addView(title);
 
@@ -1706,10 +1797,11 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
         panel.addView(save, saveLp);
 
         useOpenMeteo.setOnClickListener(v -> {
-            OpenMeteoConfig.setProvider(this, OpenMeteoConfig.OPEN_METEO);
             field.getText().clear();
             dialog.dismiss();
-            continueStartupAfterApiKey();
+            OpenMeteoConfig.selectKeyFreeProvider(this, rainOnly);
+            if (rainOnly) finishRainSetup();
+            else continueStartupAfterApiKey();
         });
 
         View.OnClickListener saveAction = v -> {
@@ -1722,6 +1814,11 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
                 ApiKeyPool.addKey(this, poolProvider, "Key 1", candidate);
                 field.getText().clear();
                 error.setVisibility(View.GONE);
+                if (rainOnly) {
+                    dialog.dismiss();
+                    finishRainSetup();
+                    return;
+                }
                 status.setText(UiTranslations.text(this, "Preparing Zwerk Weather…"));
                 progress.setVisibility(View.VISIBLE);
                 forceNextWeatherLoad = true;
@@ -1912,6 +2009,7 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
     }
 
     void selectDeviceLocationAndRefresh() {
+        deviceLocationChosenAt = SystemClock.uptimeMillis();
         locationRefreshCoordinator.selectDeviceLocation(false);
     }
 
@@ -1928,9 +2026,31 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(requestCode, permissions, results);
         if (settingsScreen != null) settingsScreen.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode == LOCATION_REQUEST && results.length > 0) {
+            getSharedPreferences(UI_PREFS, MODE_PRIVATE).edit()
+                    .putBoolean(PREF_LOCATION_DECLINED,
+                            results[0] != PackageManager.PERMISSION_GRANTED)
+                    .apply();
+            openLocationSettingsIfBlocked(results[0] == PackageManager.PERMISSION_GRANTED);
+        }
         if (locationRefreshCoordinator != null) {
             locationRefreshCoordinator.onPermissionResult(requestCode, results);
         }
+    }
+
+    /** Android answers at once, without asking, after the permission was refused repeatedly. */
+    private void openLocationSettingsIfBlocked(boolean granted) {
+        boolean answeredWithoutAsking =
+                SystemClock.uptimeMillis() - deviceLocationChosenAt < 500L;
+        deviceLocationChosenAt = 0L;
+        if (granted || !answeredWithoutAsking
+                || shouldShowRequestPermissionRationale(
+                        android.Manifest.permission.ACCESS_COARSE_LOCATION)) return;
+        try {
+            startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    android.net.Uri.fromParts("package", getPackageName(), null)));
+            returningFromLocationSettings = true;
+        } catch (android.content.ActivityNotFoundException ignored) { }
     }
 
     @Override
@@ -2409,12 +2529,20 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
             return;
         }
         boolean locationReconciled = reconcileSelectedLocationOnResume();
+        if (returningFromLocationSettings) {
+            returningFromLocationSettings = false;
+            if (checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+                    == PackageManager.PERMISSION_GRANTED) {
+                selectDeviceLocationAndRefresh();
+            }
+        }
         resolveDevicePlaceName();
         updateCityPageIndicatorDots();
         if (radarPageView != null && selectedForecastPage == PAGE_RADAR) {
             radarPageView.setActive(true);
         }
         startStatusAgeRefresh();
+        refreshExpiredAlerts();
         boolean enabled = animationsAllowed();
         applyAnimationPerformance();
         setForecastDaySheetPaused(false);
@@ -2477,6 +2605,7 @@ public class MainActivity extends WeatherSettingsFlowActivity implements DeviceL
 
     @Override
     protected void onDestroy() {
+        cancelAlertExpiryRefresh();
         cancelActiveOverviewDrag();
         dismissForecastDaySheet();
         ActivityChrome.dismissTrackedDialogs(this);

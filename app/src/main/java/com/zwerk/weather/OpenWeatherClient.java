@@ -32,6 +32,8 @@ final class OpenWeatherClient {
     private static final int MAX_SUCCESS_BODY_BYTES = 4 * 1024 * 1024;
     private static final int MAX_ERROR_BODY_BYTES = 32 * 1024;
     private static final int HOURLY_STEPS = 48;
+    private static final int HOURLY_PAGE_SIZE = 20;
+    static final String HOURLY_END = "_openWeatherHourlyEnd";
     private static final int DAILY_STEPS = 10;
     private static final int MINUTE_15_STEPS = 32;
     private static final int MAX_ALERT_FETCHES = 8;
@@ -44,14 +46,16 @@ final class OpenWeatherClient {
         String lang = owmLanguage(language);
         long nowSec = Instant.now().getEpochSecond();
         long hourStartSec = (nowSec / 3600L) * 3600L;
-        long dayStartSec = (nowSec / 86_400L) * 86_400L - 86_400L;
 
         String common = "?lat=" + lat + "&lon=" + lon + "&units=metric"
                 + (lang.isEmpty() ? "" : "&lang=" + URLEncoder.encode(lang, StandardCharsets.UTF_8.name()));
         JSONObject currentRaw = requestJson(context, BASE_URL + "current" + common,
                 "current conditions", DiagnosticLog.Area.OPEN_WEATHER);
+        ZoneId zone = responseClock(currentRaw).zone;
+        long dayStartSec = Instant.ofEpochSecond(nowSec).atZone(zone).toLocalDate()
+                .atStartOfDay(zone).toEpochSecond();
         JSONObject hourlyRaw = requestJson(context,
-                BASE_URL + "timeline/1h" + common + "&start=" + hourStartSec + "&cnt=" + HOURLY_STEPS,
+                BASE_URL + "timeline/1h" + common + "&start=" + hourStartSec + "&cnt=" + HOURLY_PAGE_SIZE,
                 "hourly forecast", DiagnosticLog.Area.OPEN_WEATHER);
         JSONObject dailyRaw = requestJson(context,
                 BASE_URL + "timeline/1day" + common + "&start=" + dayStartSec + "&cnt=" + DAILY_STEPS,
@@ -116,7 +120,7 @@ final class OpenWeatherClient {
                 } catch (Exception ignored) { }
             }
         }
-        return adaptAlerts(rawAlerts);
+        return WeatherAlerts.adaptOpenWeather(rawAlerts, language);
     }
 
     static OpenMeteoForecastClient.Forecast adaptForecast(
@@ -127,6 +131,12 @@ final class OpenWeatherClient {
         JSONObject current = adaptCurrent(currentRaw, dailyRaw, clock, metadata);
         JSONObject hourly = adaptHourly(hourlyRaw, dailyRaw, clock, metadata);
         JSONObject daily = adaptDaily(dailyRaw, hourlyRaw, clock, metadata);
+        JSONObject observation = firstDataItem(currentRaw);
+        long observed = observation == null ? 0L : observation.optLong("dt", 0L);
+        if (observed > 0) {
+            SavedForecast.prunePastDays(daily.optJSONArray("forecastDays"), clock.zone,
+                    Instant.ofEpochSecond(observed).atZone(clock.zone).toLocalDate());
+        }
         return new OpenMeteoForecastClient.Forecast(current, hourly, daily);
     }
 
@@ -186,8 +196,39 @@ final class OpenWeatherClient {
         return out;
     }
 
+    static JSONObject loadHourlyPage(Context context, double lat, double lon, String language,
+            long start, long horizon, ZoneId zone) throws Exception {
+        validateCoordinates(lat, lon);
+        int count = hourlyPageCount(start, horizon);
+        String lang = owmLanguage(language);
+        String address = BASE_URL + "timeline/1h?lat=" + lat + "&lon=" + lon + "&units=metric"
+                + (lang.isEmpty() ? "" : "&lang=" + URLEncoder.encode(lang, StandardCharsets.UTF_8.name()))
+                + "&start=" + start + "&cnt=" + count;
+        JSONObject raw = requestJson(context, address, "hourly forecast", DiagnosticLog.Area.OPEN_WEATHER);
+        return adaptHourlyPage(raw, start, horizon, zone);
+    }
+
+    static int hourlyPageCount(long start, long horizon) throws IOException {
+        if (start <= 0L || horizon <= start || horizon - start > HOURLY_STEPS * 3600L) {
+            throw new IOException("Invalid OpenWeather hourly range");
+        }
+        return (int) Math.min(HOURLY_PAGE_SIZE, (horizon - start + 3599L) / 3600L);
+    }
+
+    static JSONObject adaptHourlyPage(JSONObject raw, long start, long horizon, ZoneId zone) throws Exception {
+        hourlyPageCount(start, horizon);
+        int offset = zone.getRules().getOffset(Instant.ofEpochSecond(start)).getTotalSeconds();
+        ZoneClock clock = new ZoneClock(zone, offset, zone.getId());
+        return adaptHourly(raw, null, clock, metadata(clock, raw), start, horizon);
+    }
+
     static JSONObject adaptHourly(
             JSONObject hourlyRaw, JSONObject dailyRaw, ZoneClock clock, JSONObject metadata) throws Exception {
+        return adaptHourly(hourlyRaw, dailyRaw, clock, metadata, 0L, 0L);
+    }
+
+    private static JSONObject adaptHourly(JSONObject hourlyRaw, JSONObject dailyRaw, ZoneClock clock,
+            JSONObject metadata, long requestedStart, long horizon) throws Exception {
         JSONObject out = new JSONObject();
         out.put("timeZone", timeZoneJson(clock));
         out.put(META_KEY, copy(metadata));
@@ -195,18 +236,19 @@ final class OpenWeatherClient {
         out.put("forecastHours", forecastHours);
 
         JSONArray items = hourlyRaw == null ? null : hourlyRaw.optJSONArray("data");
+        long nextStart = requestedStart;
         if (items != null) {
             for (int i = 0; i < items.length(); i++) {
                 JSONObject item = items.optJSONObject(i);
                 if (item == null) continue;
                 long dt = item.optLong("dt", 0L);
-                if (dt <= 0L) continue;
+                // Ignore repeated page boundaries. Keep a fixed horizon even as old hours expire.
+                if (dt <= 0L || dt < nextStart) continue;
+                if (horizon == 0L) horizon = dt + HOURLY_STEPS * 3600L;
+                if (dt >= horizon) break;
                 Instant start = Instant.ofEpochSecond(dt);
                 Instant end = start.plusSeconds(3600L);
-                if (i + 1 < items.length()) {
-                    long nextDt = items.optJSONObject(i + 1) == null ? 0L : items.optJSONObject(i + 1).optLong("dt", 0L);
-                    if (nextDt > dt) end = Instant.ofEpochSecond(nextDt);
-                }
+                nextStart = end.getEpochSecond();
                 LocalDateTime local = LocalDateTime.ofInstant(start, clock.zone);
 
                 JSONObject hour = new JSONObject();
@@ -257,11 +299,21 @@ final class OpenWeatherClient {
             }
         }
 
-        out.put("complete", true);
-        out.put("forecastHoursComplete", true);
-        out.put("_weatherNextHourlyPartial", false);
+        if (requestedStart > 0 && forecastHours.length() == 0) {
+            throw new IOException("OpenWeather hourly page did not advance");
+        }
+        // Persist a numeric cursor only. Each subsequent request goes through our normal client.
+        boolean more = nextStart > 0 && nextStart < horizon && hourlyRaw != null
+                && !hourlyRaw.isNull("next") && !hourlyRaw.optString("next", "").trim().isEmpty();
+        out.put(HOURLY_END, horizon);
+        out.put(ForecastDiskCache.HOURLY_NEXT_TOKEN, more ? Long.toString(nextStart) : "");
+        out.put(ForecastDiskCache.HOURLY_TERMINAL, !more);
+        out.put(ForecastDiskCache.HOURLY_RESTART, false);
+        out.put("complete", !more);
+        out.put("forecastHoursComplete", !more);
+        out.put("_weatherNextHourlyPartial", more);
         out.put("_weatherNextHourlyLoadError", false);
-        out.put("_weatherNextHourlyNextTokenPresent", false);
+        out.put("_weatherNextHourlyNextTokenPresent", more);
         out.put("_weatherNextHourlyFirstPageCount", forecastHours.length());
         out.put("_weatherNextHourlyTopKeys", "forecastHours, timeZone");
         return out;
@@ -379,136 +431,12 @@ final class OpenWeatherClient {
 
         JSONObject out = new JSONObject();
         out.put("timeZone", timeZoneJson(clock));
-        JSONArray segments = new JSONArray();
-        out.put("segments", segments);
         out.put(META_KEY, metadata(clock, zoneSource));
-
-        long oneMinMaxEndSec = Long.MIN_VALUE;
-        Instant firstStart = null;
-        Instant lastEnd = null;
-
-        JSONArray minItems = oneMinRaw == null ? null : oneMinRaw.optJSONArray("data");
-        if (minItems != null && minItems.length() > 0) {
-            for (int i = 0; i < minItems.length(); i++) {
-                JSONObject item = minItems.optJSONObject(i);
-                if (item == null) continue;
-                long dt = item.optLong("dt", 0L);
-                if (dt <= 0L) continue;
-                Double rateMmPerHour = finiteNumber(item, "precipitation");
-                if (rateMmPerHour == null) continue;
-                Instant start = Instant.ofEpochSecond(dt);
-                Instant end = start.plusSeconds(60L);
-                oneMinMaxEndSec = Math.max(oneMinMaxEndSec, end.getEpochSecond());
-
-                double qpfMm = Math.max(0d, rateMmPerHour) / 60d;
-                JSONObject segment = new JSONObject();
-                JSONObject frame = new JSONObject();
-                frame.put("startTime", start.toString());
-                frame.put("endTime", end.toString());
-                segment.put("timeFrame", frame);
-                segment.put("qpf", precipitationQuantity(qpfMm));
-                segment.put("type", qpfMm > 0d ? "RAIN" : "NONE");
-                segment.put("intensity", minuteIntensityFromRate(rateMmPerHour));
-                segments.put(segment);
-
-                if (firstStart == null || start.isBefore(firstStart)) firstStart = start;
-                if (lastEnd == null || end.isAfter(lastEnd)) lastEnd = end;
-            }
-        }
-
-        JSONArray fifteenItems = fifteenMinRaw == null ? null : fifteenMinRaw.optJSONArray("data");
-        if (fifteenItems != null) {
-            for (int i = 0; i < fifteenItems.length(); i++) {
-                JSONObject item = fifteenItems.optJSONObject(i);
-                if (item == null) continue;
-                long dt = item.optLong("dt", 0L);
-                if (dt <= 0L) continue;
-                if (oneMinMaxEndSec > 0L && dt < oneMinMaxEndSec) continue;
-                Instant start = Instant.ofEpochSecond(dt);
-                Instant end = start.plusSeconds(15L * 60L);
-
-                Double pop = finiteNumber(item, "pop");
-                Double rainMm = extractPrecipMm(item, "rain");
-                Double snowMm = extractPrecipMm(item, "snow");
-                Double genericPrecipMm = (rainMm == null && snowMm == null)
-                        ? finiteNumber(item, "precipitation") : null;
-                if (pop == null && rainMm == null && snowMm == null
-                        && genericPrecipMm == null && firstWeatherItem(item) == null) {
-                    continue;
-                }
-                double totalMm = genericPrecipMm != null
-                        ? Math.max(0d, genericPrecipMm) : sumNonNull(rainMm, snowMm);
-                JSONObject segment = new JSONObject();
-                JSONObject frame = new JSONObject();
-                frame.put("startTime", start.toString());
-                frame.put("endTime", end.toString());
-                segment.put("timeFrame", frame);
-                if (pop != null) segment.put("probability", boundedPercent(pop * 100d));
-                segment.put("qpf", precipitationQuantity(Math.max(0d, totalMm)));
-                if (snowMm != null && snowMm > 0d) {
-                    segment.put("snowfallAmount", precipitationQuantity(snowMm));
-                }
-                String type = minuteSegmentType(firstWeatherItem(item), rainMm, snowMm, totalMm);
-                segment.put("type", type);
-                segment.put("intensity", minuteIntensityFromRate(totalMm * 4d));
-                segments.put(segment);
-
-                if (firstStart == null || start.isBefore(firstStart)) firstStart = start;
-                if (lastEnd == null || end.isAfter(lastEnd)) lastEnd = end;
-            }
-        }
-
-        boolean hasOneMin = minItems != null && minItems.length() > 0;
-        out.put("forecastKind", hasOneMin ? "OPENWEATHER_HYBRID_1MIN_15MIN" : "MODEL_FORECAST_15_MINUTE");
-        out.put("isRadar", false);
-        out.put("isObservation", false);
-        out.put("complete", true);
-        if (firstStart != null && lastEnd != null && lastEnd.isAfter(firstStart)) {
-            JSONObject overall = new JSONObject();
-            overall.put("startTime", firstStart.toString());
-            overall.put("endTime", lastEnd.toString());
-            out.put("overallPredictionTimeframe", overall);
-        }
-        return out;
+        return OpenWeatherPrecipitation.adapt(oneMinRaw, fifteenMinRaw, out);
     }
 
     static JSONObject adaptAlerts(JSONArray rawAlerts) throws Exception {
-        JSONObject out = new JSONObject();
-        JSONArray adapted = new JSONArray();
-        if (rawAlerts != null) {
-            for (int i = 0; i < rawAlerts.length(); i++) {
-                JSONObject raw = rawAlerts.optJSONObject(i);
-                if (raw == null) continue;
-                JSONObject msg = raw.optJSONObject("msg");
-                if (msg == null) msg = raw;
-                String event = firstNonEmpty(msg.optString("event", ""), raw.optString("event", ""));
-                String sender = firstNonEmpty(msg.optString("sender_name", ""), raw.optString("sender_name", ""));
-                String description = firstNonEmpty(msg.optString("description", ""), raw.optString("description", ""));
-                if (event.isEmpty() && description.isEmpty()) continue;
-
-                JSONObject alert = new JSONObject();
-                String id = firstNonEmpty(raw.optString("id", ""), event + ":" + msg.optLong("start", 0L));
-                alert.put("alertId", id);
-                alert.put("eventType", event.isEmpty() ? "WEATHER_ALERT" : event.toUpperCase(Locale.ROOT).replace(' ', '_'));
-                alert.put("severity", inferAlertSeverity(event, description));
-                JSONObject titleObj = new JSONObject();
-                titleObj.put("text", event.isEmpty() ? "Weather alert" : event);
-                alert.put("alertTitle", titleObj);
-                if (!description.isEmpty()) alert.put("description", description);
-                long startSec = msg.optLong("start", 0L);
-                long endSec = msg.optLong("end", 0L);
-                if (startSec > 0L) alert.put("effectiveTime", Instant.ofEpochSecond(startSec).toString());
-                if (endSec > 0L) alert.put("expirationTime", Instant.ofEpochSecond(endSec).toString());
-                if (!sender.isEmpty()) {
-                    JSONObject source = new JSONObject();
-                    source.put("name", sender);
-                    alert.put("dataSource", source);
-                }
-                adapted.put(alert);
-            }
-        }
-        out.put("weatherAlerts", adapted);
-        return out;
+        return WeatherAlerts.adaptOpenWeather(rawAlerts, Locale.getDefault().toLanguageTag());
     }
 
     private static JSONObject requestJson(
@@ -666,7 +594,7 @@ final class OpenWeatherClient {
         return data != null && data.length() > 0 ? data.optJSONObject(0) : null;
     }
 
-    private static JSONObject firstWeatherItem(JSONObject entry) {
+    static JSONObject firstWeatherItem(JSONObject entry) {
         if (entry == null) return null;
         JSONArray array = entry.optJSONArray("weather");
         return array != null && array.length() > 0 ? array.optJSONObject(0) : null;
@@ -825,7 +753,7 @@ final class OpenWeatherClient {
         return out;
     }
 
-    private static JSONObject precipitationQuantity(double millimeters) throws Exception {
+    static JSONObject precipitationQuantity(double millimeters) throws Exception {
         JSONObject out = new JSONObject();
         out.put("quantity", Math.max(0d, millimeters));
         out.put("unit", "MILLIMETERS");
@@ -944,33 +872,6 @@ final class OpenWeatherClient {
         return 1;
     }
 
-    private static String minuteSegmentType(
-            JSONObject weatherObj, Double rainMm, Double snowMm, double totalMm) {
-        if (snowMm != null && snowMm > 0d && (rainMm == null || snowMm >= rainMm)) return "SNOW";
-        if (weatherObj != null) {
-            int id = weatherObj.optInt("id", 0);
-            if (id >= 600 && id < 700) return "SNOW";
-        }
-        if (totalMm > 0d || (rainMm != null && rainMm > 0d)) return "RAIN";
-        return "NONE";
-    }
-
-    private static String minuteIntensityFromRate(double rateMmPerHour) {
-        if (rateMmPerHour <= 0d) return "NO_INTENSITY";
-        if (rateMmPerHour <= 2.5d) return "LIGHT";
-        if (rateMmPerHour <= 7.5d) return "MODERATE";
-        return "HEAVY";
-    }
-
-    private static String inferAlertSeverity(String event, String description) {
-        String text = ((event == null ? "" : event) + " " + (description == null ? "" : description))
-                .toLowerCase(Locale.ROOT);
-        if (text.contains("extreme") || text.contains("tornado") || text.contains("hurricane")) return "EXTREME";
-        if (text.contains("severe") || text.contains("warning") || text.contains("red")) return "SEVERE";
-        if (text.contains("watch") || text.contains("advisory") || text.contains("moderate")) return "MODERATE";
-        return "MINOR";
-    }
-
     private static String owmLanguage(String languageTag) {
         if (languageTag == null || languageTag.trim().isEmpty()) return "";
         String tag = languageTag.trim().replace('_', '-');
@@ -1054,7 +955,7 @@ final class OpenWeatherClient {
         return (int) Math.round(Math.max(0d, value));
     }
 
-    private static Double finiteNumber(JSONObject object, String key) {
+    static Double finiteNumber(JSONObject object, String key) {
         if (object == null || key == null || !object.has(key) || object.isNull(key)) return null;
         double value = object.optDouble(key, Double.NaN);
         return Double.isFinite(value) ? value : null;

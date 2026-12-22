@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 import java.nio.charset.StandardCharsets;
+import java.net.URL;
 import java.security.MessageDigest;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
@@ -23,9 +24,9 @@ final class GoogleWeatherQuota {
         if (context == null) return false;
 
         ApiRequestBudgetManager.Usage usage = ApiRequestBudgetManager.usage(
-                context, ApiRequestBudgetManager.Category.WEATHER);
-        if ((usage.limits.daily > 0 && usage.today >= usage.limits.daily)
-                || (usage.limits.monthly > 0 && usage.month >= usage.limits.monthly)) {
+                context, ApiRequestBudgetManager.Category.WEATHER_ESSENTIALS);
+        if ((usage.limits.daily > 0 && (long) usage.today + usage.legacyToday >= usage.limits.daily)
+                || (usage.limits.monthly > 0 && (long) usage.month + usage.legacyMonth >= usage.limits.monthly)) {
             return true;
         }
 
@@ -38,7 +39,8 @@ final class GoogleWeatherQuota {
         java.util.List<ApiKeyPool.KeyEntry> candidates =
                 ApiKeyPool.orderedCandidates(context, ApiKeyPool.Provider.GOOGLE);
         for (ApiKeyPool.KeyEntry entry : candidates) {
-            if (!isServerCoolingDown(context, entry.value)
+            if (!isServerCoolingDown(context, entry.value, category)
+                    && !isAccessCoolingDown(context, entry.value, defaultAccessScope(category))
                     && ApiRequestBudgetManager.hasCapacityForKey(context, category, entry.value)) {
                 return true;
             }
@@ -47,7 +49,57 @@ final class GoogleWeatherQuota {
     }
 
     static boolean isServerCoolingDown(Context context, String googleKey) {
-        return isServerCoolingDownAnyProvider(context, "", googleKey);
+        return isServerCoolingDown(context, googleKey, ApiRequestBudgetManager.Category.WEATHER_ESSENTIALS);
+    }
+
+    static boolean isServerCoolingDown(Context context, String key, ApiRequestBudgetManager.Category category) {
+        return isServerCoolingDownAnyProvider(context, "google_" + category.key, key);
+    }
+
+    static void recordServerLimit(Context context, String key, String retryAfter,
+            ApiRequestBudgetManager.Category category) {
+        recordServerLimitForProvider(context, "google_" + category.key, key, retryAfter);
+    }
+
+    static boolean isAccessDenied(int status) { return status == 401 || status == 403; }
+
+    interface Request<T> { T run() throws Exception; }
+
+    static <T> T withAccessFallback(Request<T> google, Request<T> openMeteo) throws Exception {
+        try {
+            return google.run();
+        } catch (AccessException denied) {
+            return openMeteo.run();
+        }
+    }
+
+    // Access restrictions can apply to one endpoint while other Google services still work.
+    static String accessScope(String address) {
+        try {
+            URL url = new URL(address);
+            String path = url.getPath();
+            String host = url.getHost().toLowerCase(Locale.ROOT);
+            if ("airquality.googleapis.com".equals(host)) return "air_quality";
+            if ("pollen.googleapis.com".equals(host)) return "pollen";
+            if ("/v1/forecast/minutes:lookup".equals(path)) return "minutes";
+            if ("/v1/publicAlerts:lookup".equals(path)) return "public_alerts";
+        } catch (Exception ignored) { }
+        return "weather_forecast";
+    }
+
+    private static String defaultAccessScope(ApiRequestBudgetManager.Category category) {
+        if (category == ApiRequestBudgetManager.Category.WEATHER_PRO) return "minutes";
+        if (category == ApiRequestBudgetManager.Category.AIR_QUALITY) return "air_quality";
+        if (category == ApiRequestBudgetManager.Category.POLLEN) return "pollen";
+        return "weather_forecast";
+    }
+
+    static boolean isAccessCoolingDown(Context context, String key, String scope) {
+        return isServerCoolingDownAnyProvider(context, "google_access_" + scope, key);
+    }
+
+    static void recordAccessDenied(Context context, String key, String scope) {
+        recordServerLimitForProvider(context, "google_access_" + scope, key, null);
     }
 
     static boolean isServerCoolingDownAnyProvider(
@@ -92,7 +144,8 @@ final class GoogleWeatherQuota {
     }
 
     static void recordServerLimit(Context context, String googleKey, String retryAfter) {
-        recordServerLimitForProvider(context, "", googleKey, retryAfter);
+        recordServerLimit(context, googleKey, retryAfter,
+                ApiRequestBudgetManager.Category.WEATHER_ESSENTIALS);
     }
 
     static void recordServerLimitForProvider(
@@ -109,7 +162,7 @@ final class GoogleWeatherQuota {
             if (retryAt > existing) {
                 SharedPreferences.Editor editor = prefs.edit().putLong(prefKey, retryAt);
                 appendTrackedPrefKey(prefs, editor, prefKey);
-                editor.commit();
+                editor.apply();
             }
         }
     }
@@ -194,6 +247,10 @@ final class GoogleWeatherQuota {
         } catch (Exception impossible) {
             throw new IllegalStateException("SHA-256 unavailable", impossible);
         }
+    }
+
+    static final class AccessException extends Exception {
+        AccessException() { super("Google endpoint access denied"); }
     }
 
     static final class LimitException extends Exception {

@@ -84,6 +84,8 @@ public class CityManagerActivity extends Activity {
     public static final String EXTRA_LATITUDE = "com.zwerk.weather.extra.LATITUDE";
     public static final String EXTRA_LONGITUDE = "com.zwerk.weather.extra.LONGITUDE";
     public static final String EXTRA_IS_DEVICE = "com.zwerk.weather.extra.IS_DEVICE";
+    /** The user wants the device location, which has not been resolved yet. */
+    static final String EXTRA_FIND_DEVICE = "com.zwerk.weather.extra.FIND_DEVICE";
 
     public static final String DEVICE_LOCATION_ID = "device";
 
@@ -446,6 +448,9 @@ public class CityManagerActivity extends Activity {
         editButton.setVisibility(View.VISIBLE);
         addButton.setVisibility(View.VISIBLE);
         StoreState state = readStore(this);
+        boolean hasDeviceLocation = false;
+        for (LocationSnapshot location : state.locations) hasDeviceLocation |= location.isDevice;
+        if (!hasDeviceLocation && !editMode) addDeviceLocationRow();
         if (state.locations.isEmpty()) {
             TextView empty = makeText("Search for a city to add it.", 16f, Color.rgb(145, 145, 145), false);
             empty.setGravity(Gravity.CENTER);
@@ -471,6 +476,26 @@ public class CityManagerActivity extends Activity {
             lp.bottomMargin = dp(16);
             cityList.addView(card, lp);
         }
+    }
+
+    private void addDeviceLocationRow() {
+        TextView row = makeText("Use my location", 16f, Color.rgb(158, 191, 236), true);
+        row.setGravity(Gravity.CENTER);
+        row.setMinHeight(dp(52));
+        row.setPadding(dp(16), dp(8), dp(16), dp(8));
+        row.setBackground(pressableRoundedBackground(COLOR_SEARCH, Color.rgb(37, 67, 101), dp(23)));
+        row.setClickable(true);
+        row.setFocusable(true);
+        row.setOnClickListener(v -> {
+            setResult(RESULT_OK, new Intent().putExtra(EXTRA_FIND_DEVICE, true));
+            finish();
+        });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.leftMargin = dp(18);
+        lp.rightMargin = dp(18);
+        lp.bottomMargin = dp(16);
+        cityList.addView(row, lp);
     }
 
     private void focusSearch() {

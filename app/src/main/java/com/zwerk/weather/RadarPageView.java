@@ -541,6 +541,7 @@ final class RadarPageView extends FrameLayout {
 
     void setViewportInsets(int left, int top, int right, int bottom) {
         overlays.setPadding(left, top, right, bottom);
+        map.setTopShadeHeight(top + dp(20));
         layoutOverlays();
     }
 
@@ -553,7 +554,10 @@ final class RadarPageView extends FrameLayout {
         summary.setEllipsize(android.text.TextUtils.TruncateAt.END);
         playbackPanel.setPadding(dp(12), dp(compact ? 6 : 10), dp(12), dp(compact ? 2 : 4));
         setOverlayMargins(refreshButton, dp(16), dp(12), dp(16), 0);
-        setOverlayMargins(playbackPanel, dp(16), 0, dp(16), dp(12));
+        // Sideways the panel is as tall as the free space, so it goes beside the map buttons.
+        int innerWidth = mapSurface.getWidth() - overlays.getPaddingLeft() - overlays.getPaddingRight();
+        boolean beside = compact && innerWidth >= dp(600);
+        setOverlayMargins(playbackPanel, dp(16), 0, dp(beside ? 282 : 16), dp(12));
         mapControls.setOrientation(compact ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
         setOverlayMargins(mapControls, dp(16),
                 dp(compact ? 12 : 76),

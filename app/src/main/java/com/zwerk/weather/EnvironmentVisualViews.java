@@ -9,6 +9,7 @@ import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RadialGradient;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
@@ -808,14 +809,16 @@ final class EnvironmentVisualViews {
         private boolean animationsAllowed = true;
         private long startUptimeMs;
         private boolean tickerScheduled;
+        private final Rect visibleBounds = new Rect();
 
         private final Runnable tickRunnable = new Runnable() {
             @Override
             public void run() {
                 tickerScheduled = false;
                 if (!animationsAllowed || !isAttachedToWindow() || getVisibility() != VISIBLE) return;
-                invalidate();
-                scheduleNextFrame();
+                boolean onScreen = getGlobalVisibleRect(visibleBounds);
+                if (onScreen) invalidate();
+                scheduleNextFrame(onScreen);
             }
         };
 
@@ -843,21 +846,24 @@ final class EnvironmentVisualViews {
                 removeCallbacks(tickRunnable);
                 tickerScheduled = false;
             } else {
-                scheduleNextFrame();
+                scheduleNextFrame(true);
             }
             invalidate();
         }
 
-        private void scheduleNextFrame() {
+        /** Follows the Animation performance setting, and only looks for its return off screen. */
+        private void scheduleNextFrame(boolean onScreen) {
             if (!animationsAllowed || tickerScheduled || !isAttachedToWindow()) return;
             tickerScheduled = true;
-            postOnAnimation(tickRunnable);
+            long interval = AnimationPace.frameIntervalMs(getContext());
+            postOnAnimationDelayed(tickRunnable, onScreen
+                    ? AnimationPace.nextAlignedDelayMs(SystemClock.uptimeMillis(), interval) : 250L);
         }
 
         @Override
         protected void onAttachedToWindow() {
             super.onAttachedToWindow();
-            scheduleNextFrame();
+            scheduleNextFrame(true);
         }
 
         @Override

@@ -618,5 +618,9 @@
   "Minor": "Ήπια",
   "Loading Open-Meteo forecast…": "Φόρτωση πρόγνωσης Open-Meteo…",
   "Loading Google Weather data…": "Φόρτωση δεδομένων Google Weather…",
-  "Google Weather data loaded": "Τα δεδομένα Google Weather φορτώθηκαν"
+  "Google Weather data loaded": "Τα δεδομένα Google Weather φορτώθηκαν",
+  "Reorder": "Αλλαγή σειράς",
+  "Move earlier": "Μετακίνηση πιο πριν",
+  "Move later": "Μετακίνηση πιο μετά",
+  "Moved": "Μετακινήθηκε"
 }

@@ -21,11 +21,18 @@ public final class ApiRequestBudgetManager {
     private static final String KEY_DAY = "counter_day";
     private static final String KEY_MONTH = "counter_month_pacific";
     private static final String TRACKED_KEY_IDS = "tracked_key_ids";
+    private static final String WEATHER_SPLIT = "weather_sku_split_v1";
+    private static final String MIGRATED_PRO_LIMIT = "migrated_weather_pro_limit_v1";
+    private static final String LEGACY_DAY = "legacy_weather_day";
+    private static final String LEGACY_MONTH = "legacy_weather_month";
+    private static final String LEGACY_UNASSIGNED_DAY = "legacy_weather_unassigned_day";
+    private static final String LEGACY_UNASSIGNED_MONTH = "legacy_weather_unassigned_month";
     private static final ZoneId GOOGLE_BILLING_ZONE = ZoneId.of("America/Los_Angeles");
     private static final Object LOCK = new Object();
 
     public enum Category {
-        WEATHER("weather", "Weather", "Forecasts, minute data and official public alerts", 10_000),
+        WEATHER_ESSENTIALS("weather_essentials", "Weather Essentials", "Current conditions, hourly and daily forecasts, history and public alerts", 10_000),
+        WEATHER_PRO("weather_pro", "Weather Pro", "Minute precipitation forecasts, including widgets and rain alerts", 5_000),
         AIR_QUALITY("air_quality", "Air Quality", "Current AQI and 24-hour forecast", 10_000),
         POLLEN("pollen", "Pollen", "Five-day pollen forecast", 5_000);
 
@@ -55,11 +62,21 @@ public final class ApiRequestBudgetManager {
     public static final class Usage {
         public final int today;
         public final int month;
+        // Old weather requests had no SKU attribution. Reserve capacity without reporting them
+        // as requests for either new SKU.
+        public final int legacyToday;
+        public final int legacyMonth;
         public final Limits limits;
 
         Usage(int today, int month, Limits limits) {
+            this(today, month, 0, 0, limits);
+        }
+
+        Usage(int today, int month, int legacyToday, int legacyMonth, Limits limits) {
             this.today = today;
             this.month = month;
+            this.legacyToday = legacyToday;
+            this.legacyMonth = legacyMonth;
             this.limits = limits;
         }
     }
@@ -93,7 +110,10 @@ public final class ApiRequestBudgetManager {
 
     public static void applyProfile(Context context, String profile) {
         synchronized (LOCK) {
-            SharedPreferences.Editor editor = prefs(context).edit().putString(KEY_PROFILE, profile);
+            SharedPreferences shared = prefs(context);
+            migrateWeatherSplit(shared);
+            SharedPreferences.Editor editor = shared.edit().putString(KEY_PROFILE, profile)
+                    .remove(MIGRATED_PRO_LIMIT);
             ZonedDateTime googleNow = ZonedDateTime.now(GOOGLE_BILLING_ZONE);
             for (Category category : Category.values()) {
                 Limits limits = presetLimits(profile, category, googleNow);
@@ -108,20 +128,24 @@ public final class ApiRequestBudgetManager {
         if (daily < 1 || monthly < 1) throw new IllegalArgumentException("Limits must be positive");
         synchronized (LOCK) {
             SharedPreferences shared = prefs(context);
+            migrateWeatherSplit(shared);
             String currentProfile = shared.getString(KEY_PROFILE, PROFILE_GOOGLE_FREE);
             ZonedDateTime googleNow = ZonedDateTime.now(GOOGLE_BILLING_ZONE);
             SharedPreferences.Editor editor = shared.edit();
             // Materialize every currently effective category before switching to Custom. This
             // prevents an edited category from silently turning untouched categories Unlimited.
             for (Category existing : Category.values()) {
+                if (existing == Category.WEATHER_PRO && category != Category.WEATHER_PRO
+                        && shared.getBoolean(MIGRATED_PRO_LIMIT, false)) continue;
                 Limits effective = limits(shared, existing, currentProfile, googleNow);
                 editor.putInt(dailyLimitKey(existing), effective.daily);
                 editor.putInt(monthlyLimitKey(existing), effective.monthly);
             }
             editor.putString(KEY_PROFILE, PROFILE_CUSTOM)
                     .putInt(dailyLimitKey(category), daily)
-                    .putInt(monthlyLimitKey(category), monthly)
-                    .apply();
+                    .putInt(monthlyLimitKey(category), monthly);
+            if (category == Category.WEATHER_PRO) editor.remove(MIGRATED_PRO_LIMIT);
+            editor.apply();
         }
     }
 
@@ -134,6 +158,8 @@ public final class ApiRequestBudgetManager {
             return new Usage(
                     shared.getInt(dayCountKey(category), 0),
                     shared.getInt(monthCountKey(category), 0),
+                    isWeather(category) ? shared.getInt(LEGACY_DAY, 0) : 0,
+                    isWeather(category) ? shared.getInt(LEGACY_MONTH, 0) : 0,
                     limits(shared, category, profile, googleNow));
         }
     }
@@ -148,7 +174,10 @@ public final class ApiRequestBudgetManager {
             rollCountersIfNeeded(shared, profile, googleNow);
             int keyToday = readKeyDayCount(shared, category, keyId);
             int keyMonth = readKeyMonthCount(shared, category, keyId);
-            return new Usage(keyToday, keyMonth, limits(shared, category, profile, googleNow));
+            return new Usage(keyToday, keyMonth,
+                    legacyForKey(shared, category, keyId, true),
+                    legacyForKey(shared, category, keyId, false),
+                    limits(shared, category, profile, googleNow));
         }
     }
 
@@ -163,8 +192,9 @@ public final class ApiRequestBudgetManager {
             Limits limits = limits(shared, category, profile, googleNow);
             int keyToday = readKeyDayCount(shared, category, keyId);
             int keyMonth = readKeyMonthCount(shared, category, keyId);
-            if (limits.daily > 0 && keyToday >= limits.daily) return false;
-            return limits.monthly <= 0 || keyMonth < limits.monthly;
+            return limitRejection(category, profile, limits,
+                    sum(keyToday, legacyForKey(shared, category, keyId, true)),
+                    sum(keyMonth, legacyForKey(shared, category, keyId, false))) == null;
         }
     }
 
@@ -177,7 +207,9 @@ public final class ApiRequestBudgetManager {
             Limits limits = limits(shared, category, profile, googleNow);
             int today = shared.getInt(dayCountKey(category), 0);
             int month = shared.getInt(monthCountKey(category), 0);
-            Decision limitFailure = limitRejection(category, profile, limits, today, month);
+            Decision limitFailure = limitRejection(category, profile, limits,
+                    sum(today, isWeather(category) ? shared.getInt(LEGACY_DAY, 0) : 0),
+                    sum(month, isWeather(category) ? shared.getInt(LEGACY_MONTH, 0) : 0));
             if (limitFailure != null) return limitFailure;
             boolean stored = shared.edit()
                     .putInt(dayCountKey(category), today + 1)
@@ -201,7 +233,9 @@ public final class ApiRequestBudgetManager {
             Limits limits = limits(shared, category, profile, googleNow);
             int keyToday = readKeyDayCount(shared, category, keyId);
             int keyMonth = readKeyMonthCount(shared, category, keyId);
-            Decision limitFailure = limitRejection(category, profile, limits, keyToday, keyMonth);
+            Decision limitFailure = limitRejection(category, profile, limits,
+                    sum(keyToday, legacyForKey(shared, category, keyId, true)),
+                    sum(keyMonth, legacyForKey(shared, category, keyId, false)));
             if (limitFailure != null) return limitFailure;
             int today = shared.getInt(dayCountKey(category), 0);
             int month = shared.getInt(monthCountKey(category), 0);
@@ -238,12 +272,18 @@ public final class ApiRequestBudgetManager {
     public static void resetUsage(Context context) {
         synchronized (LOCK) {
             SharedPreferences shared = prefs(context);
+            migrateWeatherSplit(shared);
             String profile = shared.getString(KEY_PROFILE, PROFILE_GOOGLE_FREE);
             ZonedDateTime googleNow = ZonedDateTime.now(GOOGLE_BILLING_ZONE);
             SharedPreferences.Editor editor = shared.edit()
                     .putString(KEY_DAY, counterDay(profile, googleNow))
-                    .putString(KEY_MONTH, googleBillingMonth(googleNow));
+                    .putString(KEY_MONTH, googleBillingMonth(googleNow))
+                    .putInt(LEGACY_DAY, 0).putInt(LEGACY_MONTH, 0)
+                    .putInt(LEGACY_UNASSIGNED_DAY, 0).putInt(LEGACY_UNASSIGNED_MONTH, 0);
             String[] keyIds = trackedKeyIds(shared);
+            for (String id : keyIds) {
+                editor.remove(legacyKey(true, id)).remove(legacyKey(false, id));
+            }
             for (Category category : Category.values()) {
                 editor.putInt(dayCountKey(category), 0);
                 editor.putInt(monthCountKey(category), 0);
@@ -263,9 +303,14 @@ public final class ApiRequestBudgetManager {
         // The Google profile derives today's app-side pacing cap from the published monthly cap.
         // Recalculate it on every read and ignore any legacy -1 or /31 value persisted by older versions.
         if (PROFILE_GOOGLE_FREE.equals(profile)) return defaults;
-        return new Limits(
-                shared.getInt(dailyLimitKey(category), defaults.daily),
-                shared.getInt(monthlyLimitKey(category), defaults.monthly));
+        int daily = shared.getInt(dailyLimitKey(category), defaults.daily);
+        int monthly = shared.getInt(monthlyLimitKey(category), defaults.monthly);
+        if (category == Category.WEATHER_PRO && shared.getBoolean(MIGRATED_PRO_LIMIT, false)) {
+            int freePacing = presetLimits(PROFILE_GOOGLE_FREE, category, googleNow).daily;
+            daily = daily > 0 ? Math.min(daily, freePacing) : freePacing;
+            monthly = monthly > 0 ? Math.min(monthly, category.googleFreeMonthly) : category.googleFreeMonthly;
+        }
+        return new Limits(daily, monthly);
     }
 
     private static Limits presetLimits(String profile, Category category, ZonedDateTime googleNow) {
@@ -278,15 +323,68 @@ public final class ApiRequestBudgetManager {
             return new Limits(daily, monthly);
         }
         if (PROFILE_CONSERVATIVE.equals(profile)) {
-            return category == Category.POLLEN
-                    ? new Limits(125, 4_000)
-                    : new Limits(250, 8_000);
+            if (category == Category.POLLEN) return new Limits(125, 4_000);
+            if (category == Category.WEATHER_PRO) return new Limits(125, 4_000);
+            return new Limits(250, 8_000);
         }
         return new Limits(-1, -1);
     }
 
+    private static boolean isWeather(Category category) {
+        return category == Category.WEATHER_ESSENTIALS || category == Category.WEATHER_PRO;
+    }
+
+    private static int sum(int a, int b) {
+        return (int) Math.min(Integer.MAX_VALUE, (long) Math.max(0, a) + Math.max(0, b));
+    }
+
+    private static String legacyKey(boolean day, String id) {
+        return "legacy_weather_" + (day ? "day" : "month") + "_k_" + id;
+    }
+
+    private static int legacyForKey(SharedPreferences shared, Category category, String id, boolean day) {
+        if (!isWeather(category)) return 0;
+        return sum(shared.getInt(legacyKey(day, id), 0),
+                shared.getInt(day ? LEGACY_UNASSIGNED_DAY : LEGACY_UNASSIGNED_MONTH, 0));
+    }
+
+    /** The old weather counter mixed both SKUs. Keep it as an unknown reserve until rollover.
+     * Per-key history is retained; unassigned history is reserved for every key. */
+    private static void migrateWeatherSplit(SharedPreferences shared) {
+        if (shared.getBoolean(WEATHER_SPLIT, false)) return;
+        SharedPreferences.Editor editor = shared.edit();
+        String[] ids = trackedKeyIds(shared);
+        for (boolean day : new boolean[] {true, false}) {
+            String prefix = day ? "count_day_weather" : "count_month_weather";
+            int total = Math.max(0, shared.getInt(prefix, 0));
+            int assigned = 0;
+            for (String id : ids) {
+                int count = Math.max(0, shared.getInt(prefix + "_k_" + id, 0));
+                assigned = sum(assigned, count);
+                editor.putInt(legacyKey(day, id), count);
+            }
+            editor.putInt(day ? LEGACY_DAY : LEGACY_MONTH, total);
+            editor.putInt(day ? LEGACY_UNASSIGNED_DAY : LEGACY_UNASSIGNED_MONTH,
+                    Math.max(0, total - assigned));
+        }
+        if (PROFILE_CUSTOM.equals(shared.getString(KEY_PROFILE, PROFILE_GOOGLE_FREE))) {
+            int daily = shared.getInt("limit_day_weather", -1);
+            int monthly = shared.getInt("limit_month_weather", -1);
+            for (Category category : new Category[] {Category.WEATHER_ESSENTIALS, Category.WEATHER_PRO}) {
+                editor.putInt(dailyLimitKey(category), daily).putInt(monthlyLimitKey(category), monthly);
+            }
+            // A mixed custom cap cannot safely be assumed to be a Pro allowance. Keep its
+            // tighter values, and apply the free Pro cap and daily pacing until explicitly edited.
+            editor.putBoolean(MIGRATED_PRO_LIMIT, true);
+        }
+        if (!editor.putBoolean(WEATHER_SPLIT, true).commit()) {
+            throw new IllegalStateException("Weather usage migration could not be saved");
+        }
+    }
+
     private static void rollCountersIfNeeded(SharedPreferences shared, String profile,
                                              ZonedDateTime googleNow) {
+        migrateWeatherSplit(shared);
         String today = counterDay(profile, googleNow);
         String month = googleBillingMonth(googleNow);
         String savedDay = shared.getString(KEY_DAY, "");
@@ -296,6 +394,8 @@ public final class ApiRequestBudgetManager {
         String[] keyIds = trackedKeyIds(shared);
         if (!today.equals(savedDay)) {
             editor.putString(KEY_DAY, today);
+            editor.putInt(LEGACY_DAY, 0).putInt(LEGACY_UNASSIGNED_DAY, 0);
+            for (String id : keyIds) editor.remove(legacyKey(true, id));
             for (Category category : Category.values()) {
                 editor.putInt(dayCountKey(category), 0);
                 for (String keyId : keyIds) editor.remove(keyDayCountKey(category, keyId));
@@ -303,6 +403,8 @@ public final class ApiRequestBudgetManager {
         }
         if (!month.equals(savedMonth)) {
             editor.putString(KEY_MONTH, month);
+            editor.putInt(LEGACY_MONTH, 0).putInt(LEGACY_UNASSIGNED_MONTH, 0);
+            for (String id : keyIds) editor.remove(legacyKey(false, id));
             for (Category category : Category.values()) {
                 editor.putInt(monthCountKey(category), 0);
                 for (String keyId : keyIds) editor.remove(keyMonthCountKey(category, keyId));

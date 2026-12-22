@@ -345,22 +345,8 @@ final class CombinedForecastData {
     }
 
     static String dayIsoDate(JSONObject day, ZoneId zone) {
-        if (day == null) return "";
-        JSONObject displayDate = day.optJSONObject("displayDate");
-        if (displayDate != null) {
-            int year = displayDate.optInt("year", -1);
-            int month = displayDate.optInt("month", -1);
-            int d = displayDate.optInt("day", -1);
-            if (year >= 1 && month >= 1 && d >= 1) {
-                try { return LocalDate.of(year, month, d).toString(); }
-                catch (Exception ignored) { }
-            }
-        }
-        long start = SavedForecast.epoch(day, "startTime");
-        if (start > 0L && zone != null) {
-            return Instant.ofEpochMilli(start).atZone(zone).toLocalDate().toString();
-        }
-        return "";
+        LocalDate date = SavedForecast.displayDate(day, zone);
+        return date == null ? "" : date.toString();
     }
 
     static double toDisplayAmount(double millimeters, boolean fahrenheit) {

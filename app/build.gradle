@@ -9,15 +9,15 @@ def forceGenericRadarBlur = project.findProperty("forceGenericRadarBlur") == "tr
 def forecastWeatherDemo = project.findProperty("forecastWeatherDemo") == "true"
 
 android {
-    namespace "com.zwerk.weather"
+    namespace = "com.zwerk.weather"
     compileSdk 36
 
     defaultConfig {
         applicationId "com.zwerk.weather"
         minSdk 28
         targetSdk 36
-        versionCode 69
-        versionName "2.0.0"
+        versionCode 70
+        versionName "2.0.1"
         testInstrumentationRunner "com.zwerk.weather.SettingsWidgetRegression"
         buildConfigField "boolean", "FORCE_GENERIC_HEADER_BLUR", forceGenericHeaderBlur.toString()
         buildConfigField "boolean", "FORCE_GENERIC_RADAR_BLUR", forceGenericRadarBlur.toString()
@@ -31,7 +31,7 @@ android {
     }
 
     buildFeatures {
-        buildConfig true
+        buildConfig = true
     }
 
     buildTypes {
@@ -41,7 +41,7 @@ android {
         }
         release {
             minifyEnabled true
-            shrinkResources true
+            shrinkResources = true
             proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
             buildConfigField "boolean", "FORECAST_WEATHER_DEMO", "false"
         }

@@ -34,6 +34,12 @@ abstract class OptionalWeatherDataActivity extends WeatherApiActivity {
     private final HashSet<String> alertLoadsInFlight = new HashSet<>();
     private final Object[] optionalRequestLocks = new Object[16];
     private SevereAlertCache severeAlertCache;
+    private static final long OPTIONAL_RESULT_GROUPING_MS = 80L;
+    private boolean overviewRerenderHeld;
+    private boolean overviewRerenderPending;
+    private final Runnable optionalResultRerender = () -> {
+        if (!isFinishing() && !isDestroyed()) rerenderOverviewPreservingScroll();
+    };
 
     private Object optionalRequestLock(String scope) {
         int index = (scope.hashCode() & Integer.MAX_VALUE) % optionalRequestLocks.length;
@@ -56,9 +62,34 @@ abstract class OptionalWeatherDataActivity extends WeatherApiActivity {
     }
 
     void requestEnabledOptionalDataForCurrentScope() {
-        if (airQualityEnabled()) requestOptionalData(true, false, false);
-        if (pollenEnabled()) requestOptionalData(false, true, false);
-        if (severeAlertsEnabled()) requestSevereWeatherAlerts();
+        // Every request first shows its loading state; rebuild the page once for all of them.
+        overviewRerenderHeld = true;
+        try {
+            if (airQualityEnabled()) requestOptionalData(true, false, false);
+            if (pollenEnabled()) requestOptionalData(false, true, false);
+            if (severeAlertsEnabled()) requestSevereWeatherAlerts();
+        } finally {
+            overviewRerenderHeld = false;
+            if (overviewRerenderPending) {
+                overviewRerenderPending = false;
+                rerenderOverviewPreservingScroll();
+            }
+        }
+    }
+
+    private void showOptionalDataLoading() {
+        if (overviewRerenderHeld) overviewRerenderPending = true;
+        else rerenderOverviewPreservingScroll();
+    }
+
+    /** Results tend to arrive together; one page rebuild then shows them all. */
+    private void showOptionalDataResult() {
+        if (mainScroll == null) {
+            rerenderOverviewPreservingScroll();
+            return;
+        }
+        mainScroll.removeCallbacks(optionalResultRerender);
+        mainScroll.postDelayed(optionalResultRerender, OPTIONAL_RESULT_GROUPING_MS);
     }
 
     void applyOptionalPreferenceChanges(
@@ -95,13 +126,21 @@ abstract class OptionalWeatherDataActivity extends WeatherApiActivity {
         final double lat = latitude;
         final double lon = longitude;
         final String language = Locale.getDefault().toLanguageTag();
-        final String scopeKey = SevereAlertCache.key(lat, lon, language);
-        final String requestKey = scopeKey + "|" + generation;
+        final String provider = OpenMeteoConfig.provider(this);
+        final JSONArray alertIds = lastCurrentWeather != null && displayedForecastMatchesSelection()
+                ? lastCurrentWeather.optJSONArray("_openWeatherAlertIds") : null;
+        final String scopeKey = SevereAlertCache.key(lat, lon, language, provider);
+        final long serial;
+        final String requestKey;
         SevereAlertCache.Entry inMemory;
         boolean startLoad;
         synchronized (optionalDataLock) {
             OptionalDataState state = severeAlertsState;
-            if (state != null && state.matches(generation, lat, lon, language)) return;
+            if (state != null && provider.equals(severeAlertsProvider)
+                    && state.matches(generation, lat, lon, language)) return;
+            severeAlertsProvider = provider;
+            serial = severeAlertsRequestSerial;
+            requestKey = scopeKey + "|" + generation + "|" + serial;
             inMemory = alertMemoryCache.get(scopeKey);
             if (inMemory != null && inMemory.fresh()) {
                 severeAlertsState = alertState(generation, lat, lon, language,
@@ -114,31 +153,26 @@ abstract class OptionalWeatherDataActivity extends WeatherApiActivity {
                 startLoad = alertLoadsInFlight.add(requestKey);
             }
         }
-        rerenderOverviewPreservingScroll();
+        showOptionalDataLoading();
         if (inMemory != null && inMemory.fresh() || !startLoad) return;
         optionalExecutor.execute(() -> {
             SevereAlertCache.Entry result = null;
             boolean fetchedFromNetwork = false;
             try {
                 if (severeAlertCache == null) severeAlertCache = new SevereAlertCache(this);
-                result = severeAlertCache.read(lat, lon, language);
-                if (result == null && severeAlertsEnabled()) {
-                    if (OpenMeteoConfig.isOpenWeather(this)) {
-                        JSONArray alertIds = lastCurrentWeather == null
-                                ? null : lastCurrentWeather.optJSONArray("_openWeatherAlertIds");
-                        JSONObject response = OpenWeatherClient.loadAlerts(
-                                this, lat, lon, language, alertIds);
-                        result = new SevereAlertCache.Entry(response, System.currentTimeMillis());
-                        severeAlertCache.write(lat, lon, language, response);
-                        fetchedFromNetwork = true;
-                    } else if (OpenMeteoConfig.isGoogle(this)) {
+                result = severeAlertCache.read(lat, lon, language, provider);
+                if (result == null && severeAlertsEnabled() && provider.equals(OpenMeteoConfig.provider(this))) {
+                    JSONObject response = null;
+                    if (OpenMeteoConfig.OPEN_WEATHER.equals(provider)) {
+                        response = OpenWeatherClient.loadAlerts(this, lat, lon, language, alertIds);
+                    } else if (OpenMeteoConfig.GOOGLE.equals(provider)) {
                         String key = readApiKey();
-                        if (!key.isEmpty()) {
-                            JSONObject response = loadSevereAlerts(lat, lon, language, key);
-                            result = new SevereAlertCache.Entry(response, System.currentTimeMillis());
-                            severeAlertCache.write(lat, lon, language, response);
-                            fetchedFromNetwork = true;
-                        }
+                        if (!key.isEmpty()) response = loadSevereAlerts(lat, lon, language, key);
+                    }
+                    if (response != null && provider.equals(OpenMeteoConfig.provider(this))) {
+                        result = new SevereAlertCache.Entry(response, System.currentTimeMillis());
+                        severeAlertCache.write(lat, lon, language, provider, response);
+                        fetchedFromNetwork = true;
                     }
                 }
             } catch (Exception ignored) { }
@@ -147,6 +181,7 @@ abstract class OptionalWeatherDataActivity extends WeatherApiActivity {
             runOnUiThread(() -> {
                 synchronized (optionalDataLock) {
                     alertLoadsInFlight.remove(requestKey);
+                    if (serial != severeAlertsRequestSerial || !provider.equals(OpenMeteoConfig.provider(this))) return;
                     if (delivered != null && generation == weatherRequestGeneration) {
                         alertMemoryCache.put(scopeKey, delivered);
                     }
@@ -154,14 +189,14 @@ abstract class OptionalWeatherDataActivity extends WeatherApiActivity {
                 if (isFinishing() || isDestroyed() || generation != weatherRequestGeneration
                         || !severeAlertsEnabled()
                         || !SevereAlertCache.key(latitude, longitude,
-                                Locale.getDefault().toLanguageTag()).equals(scopeKey)) return;
+                                Locale.getDefault().toLanguageTag(), provider).equals(scopeKey)) return;
                 severeAlertsState = delivered == null
                         ? optionalUnavailable(generation, lat, lon, language,
                                 "Weather alerts unavailable")
                         : alertState(generation, lat, lon, language,
                                 delivered.response);
                 if (notify && delivered != null) notifyNewSevereAlert(delivered.response);
-                rerenderOverviewPreservingScroll();
+                showOptionalDataResult();
             });
         });
     }
@@ -169,7 +204,7 @@ abstract class OptionalWeatherDataActivity extends WeatherApiActivity {
     private OptionalDataState alertState(int generation, double lat, double lon,
             String language, JSONObject response) {
         JSONArray alerts = response == null ? null : response.optJSONArray("weatherAlerts");
-        int count = alerts == null ? 0 : alerts.length();
+        int count = WeatherAlerts.active(alerts, System.currentTimeMillis()).length();
         return new OptionalDataState(generation, lat, lon, language, false, true,
                 Integer.toString(count), count == 1 ? "1 active weather alert"
                         : count + " active weather alerts", response);
@@ -242,7 +277,7 @@ abstract class OptionalWeatherDataActivity extends WeatherApiActivity {
             if (airQuality) airQualityState = loading;
             else pollenState = loading;
         }
-        rerenderOverviewPreservingScroll();
+        showOptionalDataLoading();
 
         optionalExecutor.execute(() -> {
             OptionalDataState result;
@@ -272,10 +307,20 @@ abstract class OptionalWeatherDataActivity extends WeatherApiActivity {
                             result = optionalUnavailable(
                                     generation, lat, lon, language,
                                     airQuality ? "Air quality unavailable" : "Pollen unavailable");
-                        } else if (airQuality) {
-                            result = loadAirQualityState(generation, lat, lon, language, key);
                         } else {
-                            result = loadPollenState(generation, lat, lon, language, key);
+                            result = GoogleWeatherQuota.withAccessFallback(
+                                    () -> airQuality
+                                            ? loadAirQualityState(generation, lat, lon, language, key)
+                                            : loadPollenState(generation, lat, lon, language, key),
+                                    () -> {
+                                        requireOptionalScopeCurrent(generation, lat, lon, language);
+                                        String modelKey = OpenMeteoConfig.readCustomerKey(this);
+                                        return airQuality
+                                                ? OpenMeteoEnvironmentClient.loadAirQuality(
+                                                        this, generation, lat, lon, language, modelKey)
+                                                : OpenMeteoEnvironmentClient.loadPollen(
+                                                        this, generation, lat, lon, language, modelKey);
+                                    });
                         }
                         if ((result.available || isOptionalNoData(result))
                                 && providerScope.equals(OpenMeteoConfig.cacheScope(this))) {
@@ -327,7 +372,7 @@ abstract class OptionalWeatherDataActivity extends WeatherApiActivity {
                     if (airQuality) airQualityState = delivered;
                     else pollenState = delivered;
                 }
-                rerenderOverviewPreservingScroll();
+                showOptionalDataResult();
             });
         });
     }
@@ -628,6 +673,8 @@ abstract class OptionalWeatherDataActivity extends WeatherApiActivity {
                     "POST",
                     forecastBody);
             forecastComplete = true;
+        } catch (GoogleWeatherQuota.AccessException denied) {
+            throw denied;
         } catch (Exception ignored) {
             // Current AQI remains useful when the separate forecast event is unavailable.
             forecast = new JSONObject();
@@ -676,7 +723,7 @@ abstract class OptionalWeatherDataActivity extends WeatherApiActivity {
         ApiRequestBudgetManager.Category category = "pollen-forecast".equals(endpointName)
                 ? ApiRequestBudgetManager.Category.POLLEN
                 : "weather-alerts".equals(endpointName)
-                ? ApiRequestBudgetManager.Category.WEATHER
+                ? ApiRequestBudgetManager.Category.WEATHER_ESSENTIALS
                 : ApiRequestBudgetManager.Category.AIR_QUALITY;
         java.util.List<ApiKeyPool.KeyEntry> candidates =
                 ApiKeyPool.orderedCandidates(this, ApiKeyPool.Provider.GOOGLE);
@@ -685,9 +732,15 @@ abstract class OptionalWeatherDataActivity extends WeatherApiActivity {
         }
         ApiKeyPool.KeyEntry active = ApiKeyPool.activeKey(this, ApiKeyPool.Provider.GOOGLE);
         String lastLimitDetail = "";
+        String scope = GoogleWeatherQuota.accessScope(address);
+        boolean denied = false;
         for (ApiKeyPool.KeyEntry entry : candidates) {
             String apiKey = entry.value;
-            if (GoogleWeatherQuota.isServerCoolingDown(this, apiKey)) {
+            if (GoogleWeatherQuota.isAccessCoolingDown(this, apiKey, scope)) {
+                denied = true;
+                continue;
+            }
+            if (GoogleWeatherQuota.isServerCoolingDown(this, apiKey, category)) {
                 continue;
             }
             ApiRequestBudgetManager.Decision budget =
@@ -697,12 +750,16 @@ abstract class OptionalWeatherDataActivity extends WeatherApiActivity {
                 continue;
             }
             try {
-                JSONObject res = executeOptionalGoogleRequest(endpointName, address, method, requestBody, apiKey);
+                JSONObject res = executeOptionalGoogleRequest(endpointName, address, method, requestBody, apiKey, category);
                 if (active == null || !entry.id.equals(active.id)) {
                     ApiKeyPool.setActiveKey(this, ApiKeyPool.Provider.GOOGLE, entry.id);
                 }
                 return res;
             } catch (OptionalRequestException error) {
+                if (GoogleWeatherQuota.isAccessDenied(error.statusCode)) {
+                    denied = true;
+                    continue;
+                }
                 if (GoogleWeatherQuota.isServerQuotaError(error.statusCode, error.reason)) {
                     lastLimitDetail = error.detail;
                     continue;
@@ -710,6 +767,7 @@ abstract class OptionalWeatherDataActivity extends WeatherApiActivity {
                 throw error;
             }
         }
+        if (denied) throw new GoogleWeatherQuota.AccessException();
         DiagnosticLog.event(DiagnosticLog.Area.OPTIONAL, DiagnosticLog.Event.REQUEST_LIMIT);
         throw new OptionalRequestException(-2, endpointName, "APP_REQUEST_LIMIT", lastLimitDetail);
     }
@@ -719,7 +777,7 @@ abstract class OptionalWeatherDataActivity extends WeatherApiActivity {
             String address,
             String method,
             JSONObject requestBody,
-            String apiKey) throws Exception {
+            String apiKey, ApiRequestBudgetManager.Category category) throws Exception {
         long diagnosticStart = android.os.SystemClock.elapsedRealtime();
         HttpURLConnection connection = (HttpURLConnection) new URL(address).openConnection();
         connection.setInstanceFollowRedirects(false);
@@ -747,9 +805,11 @@ abstract class OptionalWeatherDataActivity extends WeatherApiActivity {
                 String errorBody = readUtf8Bounded(
                         connection.getErrorStream(), ERROR_BODY_LIMIT_BYTES);
                 String reason = optionalFailureReason(errorBody, code);
-                if (GoogleWeatherQuota.isServerQuotaError(code, reason)) {
+                if (GoogleWeatherQuota.isAccessDenied(code)) {
+                    GoogleWeatherQuota.recordAccessDenied(this, apiKey, GoogleWeatherQuota.accessScope(address));
+                } else if (GoogleWeatherQuota.isServerQuotaError(code, reason)) {
                     GoogleWeatherQuota.recordServerLimit(
-                            this, apiKey, connection.getHeaderField("Retry-After"));
+                            this, apiKey, connection.getHeaderField("Retry-After"), category);
                 }
                 throw new OptionalRequestException(code, endpointName, reason);
             }

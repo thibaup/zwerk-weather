@@ -30,8 +30,12 @@ final class SkyRenderLayer {
     private float cachedBlurRy = -1f;
     private boolean nodeUsingLayer;
     private boolean platformLayerDisabled;
+    private Object layerBlur;
+    private boolean lastRecordedLayerBlur;
+    private final SoftwareBlur softwareBlur = new SoftwareBlur();
     private Bitmap fallbackBitmap;
     private Canvas fallbackCanvas;
+    private Object recordedKey;
     private boolean lastRecordedHardware;
     private int recordedFullWidth = -1;
     private int recordedFullHeight = -1;
@@ -63,6 +67,19 @@ final class SkyRenderLayer {
         drawer.draw(canvas);
     }
 
+    /** Like {@link #draw}, but keeps the previous recording while {@code key} stays the same. */
+    void drawCached(Canvas canvas, int fullWidth, int fullHeight, float renderScale,
+            Object key, Drawer drawer) {
+        if (key != null && key.equals(recordedKey) && canvas != null
+                && canvas.isHardwareAccelerated() == lastRecordedHardware
+                && hasRecording(fullWidth, fullHeight)
+                && drawRecorded(canvas, fullWidth, fullHeight)) {
+            return;
+        }
+        recordedKey = key;
+        draw(canvas, fullWidth, fullHeight, renderScale, drawer);
+    }
+
     boolean record(int fullWidth, int fullHeight, float renderScale,
             boolean hardwareAccelerated, Drawer drawer) {
         if (drawer == null || fullWidth <= 0 || fullHeight <= 0) return false;
@@ -70,7 +87,26 @@ final class SkyRenderLayer {
         int scaledH = WeatherPreferences.scaledDimension(fullHeight, renderScale);
         boolean downscaled = scaledW < fullWidth || scaledH < fullHeight;
 
-        if (hardwareAccelerated && !platformLayerDisabled && Build.VERSION.SDK_INT >= 29) {
+        lastRecordedLayerBlur = false;
+        boolean blurred = blurRadiusPx > 0.5f;
+        if (blurred && !BlurTier.effect()) {
+            if (hardwareAccelerated && !platformLayerDisabled && BlurTier.layers()
+                    && Build.VERSION.SDK_INT >= 29) {
+                try {
+                    Api29.recordBlur(this, fullWidth, fullHeight, renderScale, drawer);
+                    lastRecordedHardware = true;
+                    lastRecordedLayerBlur = true;
+                    recordedFullWidth = fullWidth;
+                    recordedFullHeight = fullHeight;
+                    nodeWidth = fullWidth;
+                    nodeHeight = fullHeight;
+                    return true;
+                } catch (Throwable ignored) {
+                    platformLayerDisabled = true;
+                    discardHardwareNode();
+                }
+            }
+        } else if (hardwareAccelerated && !platformLayerDisabled && Build.VERSION.SDK_INT >= 29) {
             try {
                 boolean recorded = Api29.record(
                         this, fullWidth, fullHeight, scaledW, scaledH, downscaled, drawer);
@@ -88,11 +124,13 @@ final class SkyRenderLayer {
             }
         }
 
-        float fallbackScale = blurRadiusPx > 0.5f ? Math.min(renderScale, 0.16f) : renderScale;
-        int fbW = WeatherPreferences.scaledDimension(fullWidth, fallbackScale);
-        int fbH = WeatherPreferences.scaledDimension(fullHeight, fallbackScale);
+        // A blurred sky carries no fine detail, so an eighth of the resolution is enough.
+        int fbW = blurred ? Math.max(1, (fullWidth + 7) / 8) : scaledW;
+        int fbH = blurred ? Math.max(1, (fullHeight + 7) / 8) : scaledH;
         boolean fallbackNeeded = fbW < fullWidth || fbH < fullHeight || alpha < 0.999f;
         if (!fallbackNeeded) return false;
+        // Android 9 draws an unblurred sky faster on the GPU than through a CPU bitmap.
+        if (hardwareAccelerated && !blurred && alpha >= 0.999f) return false;
         if (!ensureFallbackBitmap(fbW, fbH)) return false;
 
         fallbackBitmap.eraseColor(Color.TRANSPARENT);
@@ -103,12 +141,24 @@ final class SkyRenderLayer {
         } finally {
             fallbackCanvas.restoreToCount(saved);
         }
+        if (blurred) {
+            float sigma = BlurTier.sigmaForRadius(blurRadiusPx);
+            softwareBlur.apply(fallbackBitmap,
+                    sigma * fbW / fullWidth, sigma * fbH / fullHeight);
+        }
         lastRecordedHardware = false;
         recordedFullWidth = fullWidth;
         recordedFullHeight = fullHeight;
         nodeWidth = fbW;
         nodeHeight = fbH;
         return true;
+    }
+
+    /** True while the last recording still matches this size and can be drawn again as is. */
+    boolean hasRecording(int fullWidth, int fullHeight) {
+        if (recordedFullWidth != fullWidth || recordedFullHeight != fullHeight) return false;
+        if (!lastRecordedHardware) return fallbackBitmap != null && !fallbackBitmap.isRecycled();
+        return Build.VERSION.SDK_INT >= 29 && Api29.hasRecording(this, fullWidth, fullHeight);
     }
 
     boolean drawRecorded(Canvas canvas, int fullWidth, int fullHeight) {
@@ -138,7 +188,10 @@ final class SkyRenderLayer {
         cachedBlurRy = -1f;
         fallbackCanvas = null;
         fallbackBitmap = null;
+        softwareBlur.release();
+        recordedKey = null;
         lastRecordedHardware = false;
+        lastRecordedLayerBlur = false;
         recordedFullWidth = -1;
         recordedFullHeight = -1;
         nodeWidth = -1;
@@ -146,9 +199,11 @@ final class SkyRenderLayer {
     }
 
     private void discardHardwareNode() {
-        if (Build.VERSION.SDK_INT >= 29 && renderNode != null) {
-            Api29.discard(renderNode);
+        if (Build.VERSION.SDK_INT >= 29) {
+            if (renderNode != null) Api29.discard(renderNode);
+            if (layerBlur != null) ((LayerBlur) layerBlur).release();
         }
+        layerBlur = null;
         renderNode = null;
         blurEffect = null;
         cachedBlurRx = -1f;
@@ -194,7 +249,7 @@ final class SkyRenderLayer {
                 owner.nodeUsingLayer = downscaled;
             }
             node.setAlpha(owner.alpha);
-            if (Build.VERSION.SDK_INT >= 31) {
+            if (Build.VERSION.SDK_INT >= 31 && BlurTier.effect()) {
                 Api31Blur.apply(owner, node, owner.blurRadiusPx,
                         fullWidth, fullHeight, scaledW, scaledH);
             }
@@ -211,7 +266,34 @@ final class SkyRenderLayer {
             return true;
         }
 
+        static boolean hasRecording(SkyRenderLayer owner, int fullWidth, int fullHeight) {
+            if (owner.lastRecordedLayerBlur) {
+                return owner.layerBlur != null
+                        && ((LayerBlur) owner.layerBlur).isRecorded(fullWidth, fullHeight);
+            }
+            return owner.renderNode instanceof android.graphics.RenderNode
+                    && ((android.graphics.RenderNode) owner.renderNode).hasDisplayList();
+        }
+
+        static void recordBlur(SkyRenderLayer owner, int fullWidth, int fullHeight,
+                float renderScale, Drawer drawer) {
+            LayerBlur blur = (LayerBlur) owner.layerBlur;
+            if (blur == null) {
+                blur = new LayerBlur(owner.name + "Blur", 1f, Math.min(0.5f, renderScale));
+                owner.layerBlur = blur;
+            }
+            blur.setAlpha(owner.alpha);
+            blur.record(fullWidth, fullHeight,
+                    BlurTier.sigmaForRadius(owner.blurRadiusPx), drawer::draw);
+        }
+
         static boolean draw(SkyRenderLayer owner, Canvas canvas, int fullWidth, int fullHeight) {
+            if (owner.lastRecordedLayerBlur) {
+                LayerBlur blur = (LayerBlur) owner.layerBlur;
+                if (blur == null || !blur.isRecorded(fullWidth, fullHeight)) return false;
+                blur.draw(canvas);
+                return true;
+            }
             android.graphics.RenderNode node = owner.renderNode instanceof android.graphics.RenderNode
                     ? (android.graphics.RenderNode) owner.renderNode : null;
             if (node == null || !node.hasDisplayList()

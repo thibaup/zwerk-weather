@@ -29,10 +29,27 @@ final class AnimationPace {
         return (rawUptimeMs / intervalMs) * intervalMs;
     }
 
+    /**
+     * True while both times fall in the same paced frame. Comparing the elapsed time instead would
+     * drop frames, because a display refresh never lands exactly on the interval.
+     */
+    static boolean samePacedFrame(long firstMs, long secondMs, long intervalMs) {
+        return intervalMs > 0L && firstMs / intervalMs == secondMs / intervalMs;
+    }
+
     static long nextAlignedDelayMs(long rawUptimeMs, long intervalMs) {
         if (intervalMs <= 0L) return 0L;
         long remainder = rawUptimeMs % intervalMs;
         return Math.max(1L, remainder == 0L ? intervalMs : (intervalMs - remainder));
+    }
+
+    /**
+     * When the next paced frame is due. It follows the previous due time rather than the moment
+     * drawing ended, so a slow frame neither drops the next one nor makes it run twice.
+     */
+    static long nextDueMs(long nowMs, long lastDueMs, long intervalMs) {
+        boolean recent = lastDueMs > 0L && lastDueMs <= nowMs && nowMs - lastDueMs < intervalMs * 2L;
+        return ((recent ? lastDueMs : nowMs) / intervalMs + 1L) * intervalMs;
     }
 
     static float desiredRequestedRate(boolean animating, long intervalMs) {
@@ -53,13 +70,7 @@ final class AnimationPace {
         Api35FrameRate.set(view, rate);
     }
 
-    static void paceAnimator(
-            Context context,
-            ValueAnimator animator,
-            ValueAnimator.AnimatorUpdateListener listener) {
-        paceAnimator(context, animator, null, listener);
-    }
-
+    /** Runs an animator at the frame rate of the Animation performance setting. */
     static void paceAnimator(
             Context context,
             ValueAnimator animator,
@@ -99,7 +110,7 @@ final class AnimationPace {
                 if (fraction <= 0f
                         || fraction >= 1f
                         || lastDispatchMs < 0L
-                        || now - lastDispatchMs >= intervalMs) {
+                        || !samePacedFrame(now, lastDispatchMs, intervalMs)) {
                     lastDispatchMs = now;
                     listener.onAnimationUpdate(animation);
                 }
@@ -110,6 +121,7 @@ final class AnimationPace {
     static final class FrameScheduler {
         private final View view;
         private boolean scheduled;
+        private long dueMs;
         private float lastAppliedRate = Float.NaN;
         private final Runnable task = new Runnable() {
             @Override
@@ -131,9 +143,19 @@ final class AnimationPace {
                 cancelPendingCallback();
                 view.postInvalidateOnAnimation();
             } else if (!scheduled) {
+                // Aligned to vsync, so every paced view shares the same wake-up and frame.
+                long nowMs = SystemClock.uptimeMillis();
+                dueMs = nextDueMs(nowMs, dueMs, intervalMs);
                 scheduled = true;
-                view.postDelayed(task, nextAlignedDelayMs(SystemClock.uptimeMillis(), intervalMs));
+                view.postOnAnimationDelayed(task, Math.max(0L, dueMs - nowMs));
             }
+        }
+
+        /** Lets another view join this view's next frame. */
+        long nextFrameDelayMs(long intervalMs) {
+            if (intervalMs <= 0L) return 0L;
+            long nowMs = SystemClock.uptimeMillis();
+            return Math.max(0L, (scheduled ? dueMs : nextDueMs(nowMs, dueMs, intervalMs)) - nowMs);
         }
 
         void resetPendingForIntervalChange() {
@@ -148,6 +170,7 @@ final class AnimationPace {
         private void cancelPendingCallback() {
             if (scheduled) {
                 scheduled = false;
+                dueMs = 0L;
                 view.removeCallbacks(task);
             }
         }

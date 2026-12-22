@@ -618,5 +618,9 @@
   "Minor": "Mierna",
   "Loading Open-Meteo forecast…": "Načítava sa predpoveď Open-Meteo…",
   "Loading Google Weather data…": "Načítavajú sa údaje Google Weather…",
-  "Google Weather data loaded": "Údaje Google Weather boli načítané"
+  "Google Weather data loaded": "Údaje Google Weather boli načítané",
+  "Reorder": "Zmeniť poradie",
+  "Move earlier": "Posunúť dopredu",
+  "Move later": "Posunúť dozadu",
+  "Moved": "Presunuté"
 }

@@ -1579,13 +1579,14 @@ final class SettingsScreen extends android.content.ContextWrapper {
 
     private String keyStatusText(ApiKeyPool.Provider provider, ApiKeyPool.KeyEntry entry, boolean isActive) {
         if (provider == ApiKeyPool.Provider.GOOGLE) {
-            boolean cooling = GoogleWeatherQuota.isServerCoolingDown(this, entry.value);
+            boolean cooling = GoogleWeatherQuota.isServerCoolingDown(this, entry.value)
+                    || GoogleWeatherQuota.isAccessCoolingDown(this, entry.value, "weather_forecast");
             boolean hasCap = ApiRequestBudgetManager.hasCapacityForKey(
-                    this, ApiRequestBudgetManager.Category.WEATHER, entry.value);
+                    this, ApiRequestBudgetManager.Category.WEATHER_ESSENTIALS, entry.value);
             ApiRequestBudgetManager.Usage usage = ApiRequestBudgetManager.usageForKey(
-                    this, ApiRequestBudgetManager.Category.WEATHER, entry.value);
+                    this, ApiRequestBudgetManager.Category.WEATHER_ESSENTIALS, entry.value);
             String state = cooling ? "Cooling down" : (!hasCap ? "Limit reached" : (isActive ? "Active" : "Standby"));
-            return state + " · " + entry.maskedTail() + " · "
+            return "Weather Essentials: " + state + " · " + entry.maskedTail() + " · "
                     + String.format(Locale.getDefault(), "%,d today", usage.today);
         }
         if (provider == ApiKeyPool.Provider.OPEN_WEATHER) {
@@ -1842,7 +1843,7 @@ final class SettingsScreen extends android.content.ContextWrapper {
         SkySceneView preview = new SkySceneView(this, SkySceneView.Style.PREVIEW,
                 SkySceneView.sceneForKey("day", true), true, Color.rgb(29, 63, 103));
         preview.setAnimationRunning(animate);
-        preview.setContentDescription("Previewing Clear day weather scene");
+        preview.setContentDescription(UiTranslations.text(this, "Clear day"));
         LinearLayout.LayoutParams previewLp = new LinearLayout.LayoutParams(-1, dp(184));
         previewLp.topMargin = dp(14);
         panel.addView(preview, previewLp);
@@ -1888,7 +1889,7 @@ final class SettingsScreen extends android.content.ContextWrapper {
                 chip.setOnClickListener(v -> {
                     String key = sceneKeys[index];
                     preview.setScene(SkySceneView.sceneForKey(key, !"night".equals(key)));
-                    preview.setContentDescription("Previewing " + sceneLabels[index] + " weather scene");
+                    preview.setContentDescription(UiTranslations.text(this, sceneLabels[index]));
                     selectedLabel.setText(UiTranslations.text(this, sceneLabels[index]));
                     for (int i = 0; i < sceneButtons.length; i++) {
                         updateSceneChip(sceneButtons[i], sceneLabels[i], i == index);
@@ -1901,7 +1902,6 @@ final class SettingsScreen extends android.content.ContextWrapper {
         }
 
         Button close = previewActionButton("Close");
-        close.setContentDescription("Close weather scene preview");
         LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(-1, dp(48));
         closeLp.topMargin = dp(14);
         panel.addView(close, closeLp);

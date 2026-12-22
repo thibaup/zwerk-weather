@@ -81,8 +81,24 @@ final class ActivityChrome {
         }
     }
 
+    /** Follows the predictive back gesture before the user commits to it (Android 14+). */
+    interface BackPreview {
+        void onProgress(float progress);
+        void onCancelled();
+    }
+
+    static void registerDialogBackCallback(Dialog dialog, Runnable onBack, BackPreview preview) {
+        if (dialog != null && onBack != null && preview != null && Build.VERSION.SDK_INT >= 34) {
+            Api34DialogBack.register(dialog, onBack, preview);
+        } else {
+            registerDialogBackCallback(dialog, onBack);
+        }
+    }
+
     static Dialog trackDialog(Activity activity, Dialog dialog) {
         if (activity == null || dialog == null) return dialog;
+        Window window = dialog.getWindow();
+        if (window != null) window.setWindowAnimations(R.style.GlassDialogAnimation);
         synchronized (TRACKED_DIALOGS) {
             ArrayList<Dialog> list = TRACKED_DIALOGS.get(activity);
             if (list == null) {
@@ -132,6 +148,21 @@ final class ActivityChrome {
             dialog.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                     android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
                     onBack::run);
+        }
+    }
+
+    @RequiresApi(34)
+    private static final class Api34DialogBack {
+        static void register(Dialog dialog, Runnable onBack, BackPreview preview) {
+            dialog.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                    new android.window.OnBackAnimationCallback() {
+                        @Override public void onBackProgressed(android.window.BackEvent event) {
+                            preview.onProgress(event.getProgress());
+                        }
+                        @Override public void onBackCancelled() { preview.onCancelled(); }
+                        @Override public void onBackInvoked() { onBack.run(); }
+                    });
         }
     }
 }

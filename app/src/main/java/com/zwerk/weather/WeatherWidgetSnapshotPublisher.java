@@ -33,27 +33,15 @@ final class WeatherWidgetSnapshotPublisher {
         this.formatter = formatter;
     }
 
-    boolean publish(JSONObject current, JSONObject today, JSONObject hourly, JSONObject daily,
-            ZoneId zone, String locationName, double latitude, double longitude) {
-        return publish(current, today, hourly, daily, zone, locationName, latitude, longitude,
-                WidgetConfiguration.snapshot(context, ""));
-    }
-
-    boolean publish(JSONObject current, JSONObject today, JSONObject hourly, JSONObject daily,
-            ZoneId zone, String locationName, double latitude, double longitude,
-            String cityId, SharedPreferences defaultPrefs) {
-        SharedPreferences primary = defaultPrefs != null
-                ? defaultPrefs : WidgetConfiguration.snapshot(context, "");
-        boolean published = publish(current, today, hourly, daily, zone, locationName,
-                latitude, longitude, primary);
-        if (published && cityId != null && !cityId.isEmpty() && hasWidgetsForCity(cityId)) {
-            SharedPreferences pinned = WidgetConfiguration.snapshot(context, cityId);
-            if (pinned != primary) {
-                publish(current, today, hourly, daily, zone, locationName,
-                        latitude, longitude, pinned);
-            }
+    void publishForSelection(JSONObject current, JSONObject today, JSONObject hourly, JSONObject daily,
+            ZoneId zone, String locationName, ForecastScope forecast) {
+        String scope = forecast.widgetLocationScope();
+        SharedPreferences primary = WidgetConfiguration.snapshot(context, "");
+        if (publish(current, today, hourly, daily, zone, locationName, scope, primary)
+                && !forecast.locationId.isEmpty() && hasWidgetsForCity(forecast.locationId)) {
+            SharedPreferences pinned = WidgetConfiguration.snapshot(context, forecast.locationId);
+            if (pinned != primary) publish(current, today, hourly, daily, zone, locationName, scope, pinned);
         }
-        return published;
     }
 
     private boolean hasWidgetsForCity(String cityId) {
@@ -66,7 +54,7 @@ final class WeatherWidgetSnapshotPublisher {
     }
 
     boolean publish(JSONObject current, JSONObject today, JSONObject hourly, JSONObject daily,
-            ZoneId zone, String locationName, double latitude, double longitude, SharedPreferences prefs) {
+            ZoneId zone, String locationName, String locationScope, SharedPreferences prefs) {
         Integer temperature = formatter.degreesOrNull(current == null ? null : current.optJSONObject("temperature"));
         if (temperature == null) return false;
 
@@ -156,9 +144,6 @@ final class WeatherWidgetSnapshotPublisher {
         long fetchedAt = current.optLong(SavedForecast.FETCHED_AT, observation.toEpochMilli());
 
         synchronized (WeatherWidgetSnapshotPublisher.class) {
-            String locationScope = PrecipitationWidgetData.locationScope(
-                    latitude, longitude, current.has("_openMeteo")
-                            ? OpenMeteoConfig.cacheScope(context) : OpenMeteoConfig.GOOGLE);
             boolean sameScope = locationScope.equals(prefs.getString(
                     PrecipitationWidgetProvider.KEY_LOCATION_SCOPE, ""));
             WeatherWidgetTimeline existing = sameScope

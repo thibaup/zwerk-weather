@@ -26,7 +26,9 @@ final class HourlyWeatherHistory {
     }
 
     Result load(boolean retry, Runnable onChanged) {
-        if (OpenMeteoConfig.isOpenMeteo(activity)) return null;
+        if (!OpenMeteoConfig.isGoogle(activity) || !activity.displayedForecastMatchesSelection()
+                || activity.lastCurrentWeather == null || activity.lastCurrentWeather.has("_openMeteo")
+                || activity.lastCurrentWeather.has(OpenWeatherClient.META_KEY)) return null;
         Scope scope = scope();
         long now = System.currentTimeMillis();
         if (result != null && result.scope.key.equals(scope.key)) {

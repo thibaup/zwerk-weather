@@ -618,5 +618,9 @@
   "Minor": "Лека",
   "Loading Open-Meteo forecast…": "Зареждане на прогнозата от Open-Meteo…",
   "Loading Google Weather data…": "Зареждане на данните от Google Weather…",
-  "Google Weather data loaded": "Данните от Google Weather са заредени"
+  "Google Weather data loaded": "Данните от Google Weather са заредени",
+  "Reorder": "Пренареждане",
+  "Move earlier": "Преместване по-напред",
+  "Move later": "Преместване по-назад",
+  "Moved": "Преместено"
 }

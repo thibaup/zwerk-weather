@@ -4,6 +4,8 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
 
 /** Adapts a saved forecast to the live clock without pretending an old observation is current. */
 final class SavedForecast {
@@ -17,6 +19,33 @@ final class SavedForecast {
         try {
             return Instant.parse(interval == null ? "" : interval.optString(key, "")).toEpochMilli();
         } catch (Exception ignored) { return 0L; }
+    }
+
+    static LocalDate displayDate(JSONObject day, ZoneId zone) {
+        if (day == null) return null;
+        JSONObject date = day.optJSONObject("displayDate");
+        if (date != null && date.optInt("year") > 0) {
+            try {
+                return LocalDate.of(date.optInt("year"), date.optInt("month"), date.optInt("day"));
+            } catch (java.time.DateTimeException ignored) { }
+        }
+        long start = epoch(day, "startTime");
+        return start > 0 && zone != null ? Instant.ofEpochMilli(start).atZone(zone).toLocalDate() : null;
+    }
+
+    static JSONObject dayForDate(JSONArray days, ZoneId zone, LocalDate target) {
+        for (int i = 0; days != null && i < days.length(); i++) {
+            JSONObject day = days.optJSONObject(i);
+            if (target.equals(displayDate(day, zone))) return day;
+        }
+        return null;
+    }
+
+    static void prunePastDays(JSONArray days, ZoneId zone, LocalDate today) {
+        for (int i = days == null ? -1 : days.length() - 1; i >= 0; i--) {
+            LocalDate date = displayDate(days.optJSONObject(i), zone);
+            if (date != null && date.isBefore(today)) days.remove(i);
+        }
     }
 
     static JSONObject fallbackCurrent(JSONObject current, JSONObject hourly, JSONObject daily,
@@ -39,6 +68,7 @@ final class SavedForecast {
                     }
                 }
                 if (current.has("timeZone")) result.put("timeZone", current.get("timeZone"));
+                if (current.has("_openWeather")) result.put("_openWeather", current.get("_openWeather"));
                 if (current.has("_openMeteo")) result.put("_openMeteo", current.get("_openMeteo"));
             }
             pruneExpired(hours, now);

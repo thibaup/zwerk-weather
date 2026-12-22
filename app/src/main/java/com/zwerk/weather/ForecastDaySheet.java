@@ -55,6 +55,9 @@ final class ForecastDaySheet {
     private ValueAnimator tintAnimator;
     private ValueAnimator motionAnimator;
     private VelocityTracker dragVelocity;
+    private float dragStartRawY;
+    private float dragStartTranslation;
+    private boolean draggingSheet;
     private int targetTop;
     private int targetBottom;
     private Dialog dialog;
@@ -103,7 +106,7 @@ final class ForecastDaySheet {
 
             int topGap = dp(18);
             int radius = dp(28);
-            floatingSurface = new FixedHeightSurface(host, dp(760) + topGap);
+            floatingSurface = new SheetSurface(host, dp(760) + topGap);
             FrameLayout.LayoutParams surfaceLp = new FrameLayout.LayoutParams(-1, -2,
                     Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
             root.addView(floatingSurface, surfaceLp);
@@ -261,7 +264,11 @@ final class ForecastDaySheet {
             modalRegistered = true;
             host.setModalSheetVisible(true);
             ActivityChrome.configureFullscreenModalWindow(dialog);
-            ActivityChrome.registerDialogBackCallback(dialog, this::dismissAnimated);
+            ActivityChrome.registerDialogBackCallback(dialog, this::dismissAnimated,
+                    new ActivityChrome.BackPreview() {
+                        @Override public void onProgress(float progress) { previewBack(progress); }
+                        @Override public void onCancelled() { returnToRest(); }
+                    });
             if (animationsAllowed) runEntrance();
         } catch (RuntimeException | Error failure) {
             dismiss();
@@ -310,6 +317,27 @@ final class ForecastDaySheet {
             if (!isShowing() || dismissing || dragVelocity != null) return;
             animateSheetTo(0f, 1f, 340L, SHEET_ENTER_INTERPOLATOR, false, null);
         });
+    }
+
+    /** Lowers the sheet a little while the user is still swiping back. */
+    private void previewBack(float progress) {
+        if (dismissing || !animationsAllowed || !isShowing()) return;
+        cancelMotion();
+        float eased = EASE_OUT.getInterpolation(progress);
+        float offset = dp(72) * eased;
+        floatingSurface.setTranslationY(offset);
+        scrim.setAlpha(1f - 0.3f * eased);
+        updateBackdropReveal(offset);
+    }
+
+    private void returnToRest() {
+        if (dismissing || !isShowing()) return;
+        if (animationsAllowed) {
+            animateSheetTo(0f, 1f, 220L, EASE_OUT, true, null);
+        } else {
+            floatingSurface.setTranslationY(0f);
+            scrim.setAlpha(1f);
+        }
     }
 
     private void dismissAnimated() {
@@ -408,68 +436,69 @@ final class ForecastDaySheet {
 
     @SuppressLint("ClickableViewAccessibility")
     private void attachHandleDrag(View dragTarget) {
-        final float[] startRawY = {0f};
-        final float[] startTranslation = {0f};
-        final boolean[] dragging = {false};
-        int touchSlop = ViewConfiguration.get(host).getScaledTouchSlop();
-        float dismissVelocity = dp(650);
         dragTarget.setOnTouchListener((v, event) -> {
-            if (dismissing) return true;
-            switch (event.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN:
-                    recycleDragVelocity();
-                    dragVelocity = VelocityTracker.obtain();
-                    startRawY[0] = event.getRawY();
-                    dragging[0] = false;
-                    trackDragVelocity(event);
-                    break;
-                case MotionEvent.ACTION_MOVE:
-                    if (dragVelocity == null) break;
-                    trackDragVelocity(event);
-                    float drag = event.getRawY() - startRawY[0];
-                    if (!dragging[0] && drag > touchSlop) {
-                        cancelMotion();
-                        dragging[0] = true;
-                        startTranslation[0] = floatingSurface.getTranslationY();
-                    }
-                    if (dragging[0]) {
-                        float height = Math.max(1f, floatingSurface.getHeight());
-                        float offset = Math.min(height, Math.max(0f,
-                                startTranslation[0] + drag - touchSlop));
-                        floatingSurface.setTranslationY(offset);
-                        scrim.setAlpha(1f - offset / height);
-                        updateBackdropReveal(offset);
-                    }
-                    break;
-                case MotionEvent.ACTION_UP:
-                case MotionEvent.ACTION_CANCEL:
-                case MotionEvent.ACTION_POINTER_DOWN:
-                    trackDragVelocity(event);
-                    float velocityY = 0f;
-                    if (dragVelocity != null) {
-                        dragVelocity.computeCurrentVelocity(1000);
-                        velocityY = dragVelocity.getYVelocity();
-                    }
-                    recycleDragVelocity();
-                    if (dragging[0] || (floatingSurface.getTranslationY() > 0f && motionAnimator == null)) {
-                        dragging[0] = false;
-                        float moved = floatingSurface.getTranslationY();
-                        if (event.getActionMasked() == MotionEvent.ACTION_UP
-                                && (moved >= dp(90) || (moved > touchSlop && velocityY > dismissVelocity))) {
-                            dismissAnimated(velocityY);
-                        } else if (animationsAllowed) {
-                            animateSheetTo(0f, 1f, 220L, EASE_OUT, true, null);
-                        } else {
-                            floatingSurface.setTranslationY(0f);
-                            scrim.setAlpha(1f);
-                        }
-                    }
-                    break;
-                default:
-                    break;
-            }
+            handleSheetDrag(event);
             return true;
         });
+    }
+
+    private void beginSheetDrag(MotionEvent event) {
+        recycleDragVelocity();
+        dragVelocity = VelocityTracker.obtain();
+        dragStartRawY = event.getRawY();
+        draggingSheet = false;
+        trackDragVelocity(event);
+    }
+
+    private void handleSheetDrag(MotionEvent event) {
+        if (dismissing) return;
+        int touchSlop = ViewConfiguration.get(host).getScaledTouchSlop();
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                beginSheetDrag(event);
+                break;
+            case MotionEvent.ACTION_MOVE:
+                if (dragVelocity == null) break;
+                trackDragVelocity(event);
+                float drag = event.getRawY() - dragStartRawY;
+                if (!draggingSheet && drag > touchSlop) {
+                    cancelMotion();
+                    draggingSheet = true;
+                    dragStartTranslation = floatingSurface.getTranslationY();
+                }
+                if (draggingSheet) {
+                    float height = Math.max(1f, floatingSurface.getHeight());
+                    float offset = Math.min(height, Math.max(0f,
+                            dragStartTranslation + drag - touchSlop));
+                    floatingSurface.setTranslationY(offset);
+                    scrim.setAlpha(1f - offset / height);
+                    updateBackdropReveal(offset);
+                }
+                break;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+            case MotionEvent.ACTION_POINTER_DOWN:
+                trackDragVelocity(event);
+                float velocityY = 0f;
+                if (dragVelocity != null) {
+                    dragVelocity.computeCurrentVelocity(1000);
+                    velocityY = dragVelocity.getYVelocity();
+                }
+                recycleDragVelocity();
+                if (draggingSheet || (floatingSurface.getTranslationY() > 0f && motionAnimator == null)) {
+                    draggingSheet = false;
+                    float moved = floatingSurface.getTranslationY();
+                    if (event.getActionMasked() == MotionEvent.ACTION_UP
+                            && (moved >= dp(90) || (moved > touchSlop && velocityY > dp(650)))) {
+                        dismissAnimated(velocityY);
+                    } else {
+                        returnToRest();
+                    }
+                }
+                break;
+            default:
+                break;
+        }
     }
 
     void setScene(SceneSpec next) {
@@ -531,13 +560,60 @@ final class ForecastDaySheet {
     private int dp(int value) { return host.dp(value); }
     private int dp(float value) { return host.dp(value); }
 
-    /** Sizes the card from the window so expanding details only changes the scroll range. */
-    private static final class FixedHeightSurface extends FrameLayout {
+    /**
+     * Sizes the card from the window so expanding details only changes the scroll range, and
+     * pulls the whole sheet down when the content is already scrolled to its top.
+     */
+    private final class SheetSurface extends FrameLayout {
         private final int maximumHeight;
+        private final int touchSlop;
+        private boolean contentDragPossible;
+        private float downX;
+        private float downY;
 
-        FixedHeightSurface(Context context, int maximumHeight) {
+        SheetSurface(Context context, int maximumHeight) {
             super(context);
             this.maximumHeight = maximumHeight;
+            touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
+        }
+
+        private boolean startsOnContent(MotionEvent event) {
+            int[] location = new int[2];
+            scroller.getLocationOnScreen(location);
+            return event.getRawY() >= location[1];
+        }
+
+        @Override public boolean onInterceptTouchEvent(MotionEvent event) {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downX = event.getRawX();
+                    downY = event.getRawY();
+                    contentDragPossible = !dismissing && scroller.getScrollY() <= 0
+                            && startsOnContent(event);
+                    break;
+                case MotionEvent.ACTION_MOVE:
+                    if (!contentDragPossible) break;
+                    float dx = event.getRawX() - downX;
+                    float dy = event.getRawY() - downY;
+                    if (Math.max(Math.abs(dx), Math.abs(dy)) <= touchSlop) break;
+                    contentDragPossible = false;
+                    if (dy <= Math.abs(dx) * 1.5f || scroller.getScrollY() > 0) break;
+                    beginSheetDrag(event);
+                    // The finger already passed the slop, so the sheet follows from here.
+                    dragStartRawY -= touchSlop + 1f;
+                    return true;
+                default:
+                    contentDragPossible = false;
+                    break;
+            }
+            return false;
+        }
+
+        @SuppressLint("ClickableViewAccessibility")
+        @Override public boolean onTouchEvent(MotionEvent event) {
+            if (dragVelocity == null) return super.onTouchEvent(event);
+            handleSheetDrag(event);
+            return true;
         }
 
         @Override protected void onMeasure(int widthSpec, int heightSpec) {

@@ -618,5 +618,9 @@
   "Minor": "Mineure",
   "Loading Open-Meteo forecast…": "Chargement des prévisions Open-Meteo…",
   "Loading Google Weather data…": "Chargement des données Google Weather…",
-  "Google Weather data loaded": "Données Google Weather chargées"
+  "Google Weather data loaded": "Données Google Weather chargées",
+  "Reorder": "Réorganiser",
+  "Move earlier": "Déplacer avant",
+  "Move later": "Déplacer après",
+  "Moved": "Déplacé"
 }

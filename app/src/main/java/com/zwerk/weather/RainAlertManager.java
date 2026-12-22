@@ -36,6 +36,9 @@ public final class RainAlertManager {
     private static final long PERIOD_MILLIS = 15L * 60L * 1000L;
     private static final long FLEX_MILLIS = 5L * 60L * 1000L;
     private static final long ALERT_WINDOW_MILLIS = 30L * 60L * 1000L;
+    /** Open-Meteo updates its models at most hourly, so a dry outlook stays valid for a while. */
+    private static final long DRY_MODEL_REUSE_MILLIS = 45L * 60L * 1000L;
+    private static final long DRY_MODEL_MARGIN_MILLIS = 2L * 60L * 60L * 1000L;
     private static final long EPISODE_MATCH_TOLERANCE_MILLIS = 20L * 60L * 1000L;
     private static final long ALERT_COOLDOWN_MILLIS = 60L * 60L * 1000L;
     private static final long STATE_RETENTION_MILLIS = 24L * 60L * 60L * 1000L;
@@ -96,12 +99,16 @@ public final class RainAlertManager {
         String language = AppLocaleManager.activeLocale(AppLocaleManager.wrap(app)).toLanguageTag();
         try {
             boolean google = OpenMeteoConfig.GOOGLE.equals(source);
-            boolean openWeather = OpenMeteoConfig.OPEN_WEATHER.equals(source);
+            boolean openWeather = OpenMeteoConfig.OPEN_WEATHER_RAIN_SCOPE.equals(source);
             boolean useFallback = google && !GoogleWeatherQuota.hasAnyAvailableGoogleKey(
-                    app, ApiRequestBudgetManager.Category.WEATHER);
+                    app, ApiRequestBudgetManager.Category.WEATHER_PRO);
             boolean owmFallback = openWeather && !hasAvailableOpenWeatherKey(app);
             MinuteCacheStore.Snapshot cached = MinuteCacheStore.readFresh(
-                    app, location.lat, location.lon, language, source, PERIOD_MILLIS);
+                    app, location.lat, location.lon, language, source, DRY_MODEL_REUSE_MILLIS);
+            if (cached != null && System.currentTimeMillis() - cached.fetchedAtMillis >= PERIOD_MILLIS
+                    && !isDryModelOutlook(cached.response)) {
+                cached = null;
+            }
             JSONObject response;
             if (cached != null && cached.response != null
                     && (!google || !cached.response.has("_openMeteo") || useFallback)
@@ -129,12 +136,19 @@ public final class RainAlertManager {
         }
     }
 
+    /** True when model data shows no rain for hours, so this check needs no network at all. */
+    private static boolean isDryModelOutlook(JSONObject response) {
+        if (response == null || !response.has("_openMeteo")) return false;
+        Instant now = Instant.now();
+        return PrecipitationForecast.isDry(response, now, now.plusMillis(DRY_MODEL_MARGIN_MILLIS));
+    }
+
     private static JSONObject loadMinuteForecast(Context app, String source, LocationTarget location,
             boolean useFallback, Instant startedAt, String language) throws Exception {
-        if (OpenMeteoConfig.OPEN_WEATHER.equals(source) && !useFallback) {
+        if (OpenMeteoConfig.OPEN_WEATHER_RAIN_SCOPE.equals(source) && !useFallback) {
             try {
                 return OpenWeatherClient.loadMinute(app, location.lat, location.lon, language);
-            } catch (GoogleWeatherQuota.LimitException limited) {
+            } catch (GoogleWeatherQuota.LimitException | GoogleWeatherQuota.AccessException limited) {
                 // Fall back to Open-Meteo when all saved OpenWeather keys hit quota.
             }
         }

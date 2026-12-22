@@ -156,7 +156,7 @@ class GlassSourceScrollView extends ScrollView {
         // Older platforms use glow, so their portable capture remains supported.
         // On Android 12+, redrawing descendants into a bitmap can end the native
         // stretch of a nested scroller. Omit foreground glass if no safe node exists.
-        if (Build.VERSION.SDK_INT < 31) {
+        if (Build.VERSION.SDK_INT < 31 || !BlurTier.layers()) {
             int save = canvas.save();
             canvas.translate(-getScrollX(), -getScrollY());
             drawContent(canvas);

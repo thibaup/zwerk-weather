@@ -618,5 +618,9 @@
   "Minor": "Mírná",
   "Loading Open-Meteo forecast…": "Načítání předpovědi Open-Meteo…",
   "Loading Google Weather data…": "Načítání dat z Google Weather…",
-  "Google Weather data loaded": "Data z Google Weather načtena"
+  "Google Weather data loaded": "Data z Google Weather načtena",
+  "Reorder": "Změnit pořadí",
+  "Move earlier": "Posunout dopředu",
+  "Move later": "Posunout dozadu",
+  "Moved": "Přesunuto"
 }

@@ -20,5 +20,10 @@ final class SoftwareBlur {
         bitmap.setPixels(pixels, 0, width, 0, 0, width, height);
     }
 
+    /** Copies the pixels of the last {@link #apply} into a bitmap of the same size. */
+    void copyLastResultTo(Bitmap target) {
+        target.setPixels(pixels, 0, target.getWidth(), 0, 0, target.getWidth(), target.getHeight());
+    }
+
     void release() { pixels = null; scratch = null; }
 }

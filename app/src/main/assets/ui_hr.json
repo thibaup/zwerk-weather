@@ -618,5 +618,9 @@
   "Minor": "Blaga",
   "Loading Open-Meteo forecast…": "Učitavanje prognoze Open-Meteo…",
   "Loading Google Weather data…": "Učitavanje podataka Google Weather…",
-  "Google Weather data loaded": "Podaci Google Weather su učitani"
+  "Google Weather data loaded": "Podaci Google Weather su učitani",
+  "Reorder": "Promijeni redoslijed",
+  "Move earlier": "Pomakni ranije",
+  "Move later": "Pomakni kasnije",
+  "Moved": "Premješteno"
 }

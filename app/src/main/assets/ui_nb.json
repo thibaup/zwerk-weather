@@ -618,5 +618,9 @@
   "Minor": "Mindre alvorlig",
   "Loading Open-Meteo forecast…": "Laster inn varselet fra Open-Meteo…",
   "Loading Google Weather data…": "Laster inn data fra Google Weather…",
-  "Google Weather data loaded": "Data fra Google Weather er lastet inn"
+  "Google Weather data loaded": "Data fra Google Weather er lastet inn",
+  "Reorder": "Endre rekkefølge",
+  "Move earlier": "Flytt fremover",
+  "Move later": "Flytt bakover",
+  "Moved": "Flyttet"
 }

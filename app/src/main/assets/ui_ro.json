@@ -618,5 +618,9 @@
   "Minor": "Ușoară",
   "Loading Open-Meteo forecast…": "Se încarcă prognoza Open-Meteo…",
   "Loading Google Weather data…": "Se încarcă datele Google Weather…",
-  "Google Weather data loaded": "Datele Google Weather au fost încărcate"
+  "Google Weather data loaded": "Datele Google Weather au fost încărcate",
+  "Reorder": "Reordonează",
+  "Move earlier": "Mută mai în față",
+  "Move later": "Mută mai în spate",
+  "Moved": "Mutat"
 }

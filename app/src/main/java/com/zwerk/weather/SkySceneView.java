@@ -48,6 +48,7 @@ final class SkySceneView extends View {
     private long frozenTime = SystemClock.uptimeMillis();
     private long thunderStarted = frozenTime;
     private Shader backdropShade;
+    private int assetRevision;
     private String cachedSkyKey;
     private Bitmap cachedSkyBitmap;
 
@@ -63,7 +64,10 @@ final class SkySceneView extends View {
         this.animationFrameIntervalMs = AnimationPace.frameIntervalMs(context);
         this.skyRenderScale = new WeatherPreferences(context).skyRenderScale();
         this.atmosphere = new WeatherAtmosphereRenderer(density);
-        this.atmosphere.setOnTexturesReady(this::postInvalidate);
+        this.atmosphere.setOnTexturesReady(() -> {
+            assetRevision++;
+            postInvalidate();
+        });
 
         switch (this.style) {
             case DAY_SHEET -> {
@@ -134,8 +138,10 @@ final class SkySceneView extends View {
         boolean enteringThunder = "thunder".equals(next.effect)
                 && (scene == null || !"thunder".equals(scene.effect));
         scene = next;
+        if (drawSkyBitmap) SkyAssetCache.preload(getContext(), next.base, skySampleSize);
         if (enteringThunder) thunderStarted = now;
         invalidate();
+        frameScheduler.resetPendingForIntervalChange();
         if (animated && isAttachedToWindow()) {
             frameScheduler.schedule(animationFrameIntervalMs);
         }
@@ -208,7 +214,8 @@ final class SkySceneView extends View {
         long now = animated
                 ? AnimationPace.quantizedUptimeMs(rawNow, animationFrameIntervalMs) : frozenTime;
         Bitmap resolvedSky = drawSkyBitmap ? skyBitmapFor(scene.base) : null;
-        ambientLayer.draw(canvas, width, height, skyRenderScale, target -> {
+        AmbientKey key = new AmbientKey(now, scene, animated, assetRevision, resolvedSky);
+        ambientLayer.drawCached(canvas, width, height, skyRenderScale, key, target -> {
             if (drawSkyBitmap) {
                 if (resolvedSky != null) {
                     SkyAssetCache.drawCover(target, resolvedSky, w, h, 255, now, false,
@@ -241,6 +248,8 @@ final class SkySceneView extends View {
             frameScheduler.cancel();
         }
     }
+
+    private record AmbientKey(long now, SceneSpec scene, boolean animated, int assets, Bitmap sky) { }
 
     private Bitmap skyBitmapFor(String base) {
         String key = SkyAssetCache.normalizeBase(base);

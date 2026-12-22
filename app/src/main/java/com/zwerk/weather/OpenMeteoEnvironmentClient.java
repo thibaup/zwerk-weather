@@ -5,6 +5,7 @@ import android.content.Context;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -163,6 +164,23 @@ final class OpenMeteoEnvironmentClient {
             throw new IllegalArgumentException("Invalid weather coordinates");
         }
         String key = paidKey == null ? "" : paidKey.trim();
+        if (key.isEmpty()) {
+            return requestForKey(context, lat, lon, variables, days, "", category);
+        }
+
+        java.util.List<ApiKeyPool.KeyEntry> candidates =
+                ApiKeyPool.orderedCandidates(context, ApiKeyPool.Provider.OPEN_METEO);
+        if (candidates.isEmpty()) {
+            return requestForKey(context, lat, lon, variables, days, key, category);
+        }
+        return OpenMeteoForecastClient.withKeyRotation(candidates,
+                entry -> requestForKey(context, lat, lon, variables, days, entry.value, category),
+                OpenMeteoForecastClient.rotationPolicy(context, key));
+    }
+
+    private static JSONObject requestForKey(Context context, double lat, double lon,
+            String variables, int days, String key,
+            OpenMeteoRequestBudgetManager.Category category) throws Exception {
         String host = key.isEmpty() ? "air-quality-api.open-meteo.com"
                 : "customer-air-quality-api.open-meteo.com";
         String address = "https://" + host + "/v1/air-quality?latitude=" + lat
@@ -175,7 +193,7 @@ final class OpenMeteoEnvironmentClient {
                 OpenMeteoRequestBudgetManager.tryAcquireForKey(context, category, key);
         if (!budget.allowed) {
             DiagnosticLog.event(DiagnosticLog.Area.OPEN_METEO, DiagnosticLog.Event.REQUEST_LIMIT);
-            throw new java.io.IOException(budget.message);
+            throw new OpenMeteoForecastClient.LocalBudgetException(budget.message);
         }
         long diagnosticStart = android.os.SystemClock.elapsedRealtime();
         HttpURLConnection connection = (HttpURLConnection) new URL(address).openConnection();
@@ -189,7 +207,12 @@ final class OpenMeteoEnvironmentClient {
             DiagnosticLog.http(DiagnosticLog.Area.OPEN_METEO, status,
                     android.os.SystemClock.elapsedRealtime() - diagnosticStart);
             if (status < 200 || status >= 300) {
-                throw new java.io.IOException("Open-Meteo air quality HTTP " + status);
+                IOException failure = new IOException("Open-Meteo air quality HTTP " + status);
+                if (status == 429 && !key.isEmpty()) {
+                    throw new OpenMeteoForecastClient.QuotaHttpException(
+                            connection.getHeaderField("Retry-After"), failure);
+                }
+                throw failure;
             }
             try (InputStream input = connection.getInputStream()) {
                 if (Thread.currentThread().isInterrupted()) throw new InterruptedException();

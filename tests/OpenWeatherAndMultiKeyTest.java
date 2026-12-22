@@ -168,11 +168,12 @@ public final class OpenWeatherAndMultiKeyTest {
 
         JSONObject hybrid = OpenWeatherClient.adaptMinute(oneMinRaw, fifteenRaw);
         JSONArray segments = hybrid.getJSONArray("segments");
-        check(segments.length() == 3, "2 1-min segments + non-overlapping 15-min segment");
+        check(segments.length() == 4, "minute segments, remaining partial quarter and next quarter");
         near(segments.getJSONObject(0).getJSONObject("qpf").getDouble("quantity"), 0.1, "6 mm/h -> 0.1 mm in 1 min");
         check("RAIN".equals(segments.getJSONObject(0).getString("type")), "positive rate -> RAIN");
         check("NONE".equals(segments.getJSONObject(1).getString("type")), "zero rate -> NONE");
-        near(segments.getJSONObject(2).getJSONObject("qpf").getDouble("quantity"), 1.2, "15-min QPF preserved");
+        near(segments.getJSONObject(2).getJSONObject("qpf").getDouble("quantity"), 0.8 * 13 / 15, "13 minutes of first quarter");
+        near(segments.getJSONObject(3).getJSONObject("qpf").getDouble("quantity"), 1.2, "15-min QPF preserved");
     }
 
     private static void testOpenWeatherAlertAdapter() throws Exception {
@@ -180,14 +181,14 @@ public final class OpenWeatherAndMultiKeyTest {
                 .put("id", "owm-warn-1")
                 .put("msg", new JSONObject()
                         .put("sender_name", "RMI Belgium")
-                        .put("event", "Severe Wind Warning")
+                        .put("event", "Severe Wind Warning").put("severity", "SEVERE")
                         .put("start", 1777460400L)
                         .put("end", 1777474800L)
                         .put("description", "Gusts up to 100 km/h.")));
         JSONObject adapted = OpenWeatherClient.adaptAlerts(rawAlerts);
         JSONArray alerts = adapted.getJSONArray("weatherAlerts");
         check(alerts.length() == 1, "one alert adapted");
-        check("SEVERE".equals(alerts.getJSONObject(0).getString("severity")), "severe severity inferred");
+        check("SEVERE".equals(alerts.getJSONObject(0).getString("severity")), "explicit severity preserved");
         check("Severe Wind Warning".equals(alerts.getJSONObject(0).getJSONObject("alertTitle").getString("text")), "alert title adapted");
     }
 
@@ -204,7 +205,7 @@ public final class OpenWeatherAndMultiKeyTest {
             ApiKeyPool.KeyEntry g2 = ApiKeyPool.addKey(ctx, ApiKeyPool.Provider.GOOGLE, "Backup", "backup-google-key-67890");
             check(ApiKeyPool.list(ctx, ApiKeyPool.Provider.GOOGLE).size() == 2, "two Google keys stored");
 
-            ApiRequestBudgetManager.Category weather = ApiRequestBudgetManager.Category.WEATHER;
+            ApiRequestBudgetManager.Category weather = ApiRequestBudgetManager.Category.WEATHER_ESSENTIALS;
             ApiRequestBudgetManager.saveCustomLimits(ctx, weather, 1, 10);
             check(ApiRequestBudgetManager.tryAcquireForKey(ctx, weather, "legacy-google-key-12345").allowed,
                     "first key allows 1 call");
@@ -277,6 +278,7 @@ public final class OpenWeatherAndMultiKeyTest {
             return (String) values.getOrDefault(key, fallback);
         }
 
+        @Override public Editor putBoolean(String key, boolean value) { values.put(key, value); return this; }
         @Override public Editor putInt(String key, int value) { values.put(key, value); return this; }
         @Override public Editor putLong(String key, long value) { values.put(key, value); return this; }
         @Override public Editor putString(String key, String value) { values.put(key, value); return this; }

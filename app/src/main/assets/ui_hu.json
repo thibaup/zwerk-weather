@@ -618,5 +618,9 @@
   "Minor": "Enyhe",
   "Loading Open-Meteo forecast…": "Open-Meteo-előrejelzés betöltése…",
   "Loading Google Weather data…": "A Google Weather adatainak betöltése…",
-  "Google Weather data loaded": "A Google Weather adatai betöltve"
+  "Google Weather data loaded": "A Google Weather adatai betöltve",
+  "Reorder": "Átrendezés",
+  "Move earlier": "Mozgatás előrébb",
+  "Move later": "Mozgatás hátrébb",
+  "Moved": "Áthelyezve"
 }

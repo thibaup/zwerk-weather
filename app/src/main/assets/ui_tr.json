@@ -618,5 +618,9 @@
   "Minor": "Hafif",
   "Loading Open-Meteo forecast…": "Open-Meteo tahmini yükleniyor…",
   "Loading Google Weather data…": "Google Weather verileri yükleniyor…",
-  "Google Weather data loaded": "Google Weather verileri yüklendi"
+  "Google Weather data loaded": "Google Weather verileri yüklendi",
+  "Reorder": "Yeniden sırala",
+  "Move earlier": "Öne taşı",
+  "Move later": "Arkaya taşı",
+  "Moved": "Taşındı"
 }

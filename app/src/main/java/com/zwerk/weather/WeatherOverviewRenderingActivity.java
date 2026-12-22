@@ -66,6 +66,9 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
     void setModalSheetVisible(boolean visible) { }
 
     void setForecastSheetBackdropReveal(float reveal) { }
+    private ValueAnimator overviewReflowAnimator;
+    private java.util.HashMap<View, float[]> overviewReflowFrom;
+    private LinearLayout overviewReflowBoard;
     private TextView heroTemperatureView;
     private TextView heroSubtitleView;
     private String heroCurrentTempText = "—°";
@@ -222,6 +225,7 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
         ScrollView autoScrollViewport;
         Runnable autoScrollRunnable;
         boolean autoScrollFrameScheduled;
+        long autoScrollFrameMs;
 
         OverviewDragState(String id, View source, boolean tile, int insertionIndex) {
             this.id = id;
@@ -449,10 +453,11 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
             accessibleBase = sourceText == null ? "" : sourceText.toString().trim();
         }
         if (accessibleBase.isEmpty()) {
-            accessibleBase = spec.tile ? "Information tile" : overviewBlockLabel(spec.id);
+            accessibleBase = UiTranslations.text(this,
+                    spec.tile ? "Weather information" : overviewBlockLabel(spec.id));
         }
         source.setContentDescription(accessibleBase);
-        source.setTooltipText(spec.tile ? "Reorder information tile" : "Reorder section");
+        source.setTooltipText(UiTranslations.text(this, "Reorder"));
         source.setLongClickable(true);
 
         View.OnLongClickListener longClick = v -> startOverviewStreamDrag(board, stream, spec);
@@ -466,18 +471,18 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
                 super.onInitializeAccessibilityNodeInfo(host, info);
                 int index = indexOfOverviewStream(stream, spec.id);
                 info.setLongClickable(true);
-                info.setTooltipText(spec.tile ? "Reorder information tile" : "Reorder section");
+                info.setTooltipText(host.getTooltipText());
                 if (index > 0) {
                     info.addAction(new AccessibilityNodeInfo.AccessibilityAction(
                             spec.tile ? ACCESSIBILITY_MOVE_TILE_EARLIER
                                     : AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD,
-                            spec.tile ? "Move earlier" : "Move section earlier"));
+                            UiTranslations.text(host.getContext(), "Move earlier")));
                 }
                 if (index >= 0 && index < stream.size() - 1) {
                     info.addAction(new AccessibilityNodeInfo.AccessibilityAction(
                             spec.tile ? ACCESSIBILITY_MOVE_TILE_LATER
                                     : AccessibilityNodeInfo.ACTION_SCROLL_FORWARD,
-                            spec.tile ? "Move later" : "Move section later"));
+                            UiTranslations.text(host.getContext(), "Move later")));
                 }
             }
 
@@ -555,7 +560,7 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
                 activeOverviewDragState = state;
                 state.dragActive = true;
                 state.dropHandled = false;
-                state.source.animate().cancel();
+                ViewMotion.of(state.source).cancel();
                 state.source.setAlpha(0.38f);
                 state.source.setScaleX(0.985f);
                 state.source.setScaleY(0.985f);
@@ -583,10 +588,9 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
                 removeOverviewPlaceholder(state);
                 rebuildOverviewStreamBoard(board, stream, null);
                 restoreOverviewStreamDragVisuals(stream);
+                settleDroppedOverviewCard(state.source);
                 if (changed) {
-                    state.source.announceForAccessibility(
-                            state.tile ? "Information tile moved"
-                                    : overviewBlockLabel(state.id) + " moved");
+                    announceOverviewMove(state.source);
                 }
                 return true;
             case DragEvent.ACTION_DRAG_ENDED:
@@ -594,8 +598,10 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
                 if (activeOverviewDragState == state) activeOverviewDragState = null;
                 clearOverviewAutoScroll(state);
                 removeOverviewPlaceholder(state);
-                if (!state.dropHandled) rebuildOverviewStreamBoard(board, stream, null);
-                restoreOverviewStreamDragVisuals(stream);
+                if (!state.dropHandled) {
+                    rebuildOverviewStreamBoard(board, stream, null);
+                    restoreOverviewStreamDragVisuals(stream);
+                }
                 return true;
             default:
                 return true;
@@ -613,13 +619,37 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
         board.getLocationOnScreen(boardLocation);
         state.latestPointerScreenX = boardLocation[0] + boardX;
         state.latestPointerScreenY = boardLocation[1] + boardY;
+        moveOverviewPlaceholder(board, stream, state, boardX, boardY);
+        updateOverviewAutoScroll(board, stream, state);
+    }
+
+    private void moveOverviewPlaceholder(LinearLayout board, ArrayList<OverviewStreamSpec> stream,
+            OverviewDragState state, float boardX, float boardY) {
+        // Cards that were just re-added have no usable position until the next layout.
+        if (board.isLayoutRequested()) return;
         int insertion = overviewInsertionIndexForPosition(
                 board, stream, state.id, boardX, boardY);
-        if (insertion != state.insertionIndex) {
-            state.insertionIndex = insertion;
-            rebuildOverviewStreamBoard(board, stream, state);
+        if (insertion == state.insertionIndex) return;
+        state.insertionIndex = insertion;
+        board.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
+        rebuildOverviewStreamBoard(board, stream, state);
+    }
+
+    /** Finds where a card rests inside the board, ignoring a slide that is still running. */
+    private static boolean overviewBoardPosition(LinearLayout board, View view, int[] position) {
+        int x = 0;
+        int y = 0;
+        View current = view;
+        while (current != board) {
+            x += current.getLeft();
+            y += current.getTop();
+            ViewParent parent = current.getParent();
+            if (!(parent instanceof View)) return false;
+            current = (View) parent;
         }
-        updateOverviewAutoScroll(board, stream, state);
+        position[0] = x;
+        position[1] = y;
+        return true;
     }
 
     int overviewInsertionIndexForPosition(
@@ -634,8 +664,6 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
         }
         if (remaining.isEmpty()) return 0;
 
-        int[] boardLocation = new int[2];
-        board.getLocationOnScreen(boardLocation);
         int i = 0;
         while (i < remaining.size()) {
             OverviewStreamSpec first = remaining.get(i);
@@ -654,8 +682,8 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
             for (int j = i; j < end; j++) {
                 int[] location = new int[2];
                 View view = remaining.get(j).view;
-                view.getLocationOnScreen(location);
-                int top = location[1] - boardLocation[1];
+                overviewBoardPosition(board, view, location);
+                int top = location[1];
                 groupTop = Math.min(groupTop, top);
                 groupBottom = Math.max(groupBottom, top + Math.max(1, view.getHeight()));
             }
@@ -665,8 +693,8 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
                     for (int j = i; j < end; j++) {
                         View view = remaining.get(j).view;
                         int[] location = new int[2];
-                        view.getLocationOnScreen(location);
-                        float left = location[0] - boardLocation[0];
+                        overviewBoardPosition(board, view, location);
+                        float left = location[0];
                         float midpoint = left + view.getWidth() / 2f;
                         if (boardX < midpoint) return j;
                     }
@@ -674,15 +702,15 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
                 }
                 View view = first.view;
                 int[] location = new int[2];
-                view.getLocationOnScreen(location);
-                float midpoint = location[1] - boardLocation[1] + view.getHeight() / 2f;
+                overviewBoardPosition(board, view, location);
+                float midpoint = location[1] + view.getHeight() / 2f;
                 return boardY < midpoint ? i : end;
             }
 
             if (end < remaining.size()) {
                 int[] nextLocation = new int[2];
-                remaining.get(end).view.getLocationOnScreen(nextLocation);
-                float nextTop = nextLocation[1] - boardLocation[1];
+                overviewBoardPosition(board, remaining.get(end).view, nextLocation);
+                float nextTop = nextLocation[1];
                 if (boardY < nextTop) return end;
             }
             i = end;
@@ -712,10 +740,15 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
         stream.add(to, moving);
         persistOverviewStreamOrder(stream);
         rebuildOverviewStreamBoard(board, stream, null);
-        moving.view.announceForAccessibility(moving.tile
-                ? (offset < 0 ? "Information tile moved earlier" : "Information tile moved later")
-                : overviewBlockLabel(id) + (offset < 0 ? " moved earlier" : " moved later"));
+        announceOverviewMove(moving.view);
         return true;
+    }
+
+    private void announceOverviewMove(View card) {
+        CharSequence label = card.getContentDescription();
+        String moved = UiTranslations.text(this, "Moved");
+        card.announceForAccessibility(label == null || label.length() == 0
+                ? moved : moved + ": " + label);
     }
 
     void rebuildOverviewStreamBoard(
@@ -723,6 +756,7 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
             ArrayList<OverviewStreamSpec> stream,
             OverviewDragState dragState) {
         if (board == null || stream == null) return;
+        captureOverviewReflow(board, stream);
         for (OverviewStreamSpec spec : stream) {
             ViewParent parent = spec.view.getParent();
             if (parent instanceof ViewGroup) ((ViewGroup) parent).removeView(spec.view);
@@ -796,6 +830,91 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
         board.invalidate();
     }
 
+    /** Remembers where every visible card is now, so it can slide to its place in the next layout. */
+    private void captureOverviewReflow(LinearLayout board, ArrayList<OverviewStreamSpec> stream) {
+        // Still waiting for a layout: the first capture holds the last positions on screen.
+        if (overviewReflowFrom != null && overviewReflowBoard == board) return;
+        java.util.HashMap<View, float[]> from = new java.util.HashMap<>();
+        if (animationsAllowed() && board.isShown() && board.getWidth() > 0
+                && !board.isLayoutRequested()) {
+            int[] position = new int[2];
+            for (OverviewStreamSpec spec : stream) {
+                View view = spec.view;
+                if (view.getWidth() <= 0 || !overviewBoardPosition(board, view, position)) continue;
+                from.put(view, new float[]{position[0] + view.getTranslationX(),
+                        position[1] + view.getTranslationY()});
+            }
+        }
+        if (overviewReflowAnimator != null) overviewReflowAnimator.cancel();
+        if (from.isEmpty()) return;
+        overviewReflowFrom = from;
+        overviewReflowBoard = board;
+        board.getViewTreeObserver().addOnPreDrawListener(
+                new android.view.ViewTreeObserver.OnPreDrawListener() {
+            @Override public boolean onPreDraw() {
+                if (board.getViewTreeObserver().isAlive()) {
+                    board.getViewTreeObserver().removeOnPreDrawListener(this);
+                }
+                if (overviewReflowFrom == from) {
+                    overviewReflowFrom = null;
+                    overviewReflowBoard = null;
+                    slideOverviewCards(board, from);
+                }
+                return true;
+            }
+        });
+    }
+
+    private void slideOverviewCards(LinearLayout board, java.util.HashMap<View, float[]> from) {
+        ArrayList<View> moving = new ArrayList<>();
+        ArrayList<float[]> offsets = new ArrayList<>();
+        int[] position = new int[2];
+        for (java.util.Map.Entry<View, float[]> entry : from.entrySet()) {
+            View view = entry.getKey();
+            if (!overviewBoardPosition(board, view, position)) continue;
+            float dx = entry.getValue()[0] - position[0];
+            float dy = entry.getValue()[1] - position[1];
+            if (Math.abs(dx) < 1f && Math.abs(dy) < 1f) continue;
+            view.setTranslationX(dx);
+            view.setTranslationY(dy);
+            moving.add(view);
+            offsets.add(new float[]{dx, dy});
+        }
+        if (moving.isEmpty()) return;
+        ValueAnimator slide = ValueAnimator.ofFloat(1f, 0f);
+        overviewReflowAnimator = slide;
+        slide.setDuration(260L);
+        slide.setInterpolator(new android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f));
+        AnimationPace.paceAnimator(this, slide, board, animation -> {
+            float left = (float) animation.getAnimatedValue();
+            for (int i = 0; i < moving.size(); i++) {
+                moving.get(i).setTranslationX(offsets.get(i)[0] * left);
+                moving.get(i).setTranslationY(offsets.get(i)[1] * left);
+            }
+            if (tileWeatherOverlay != null) tileWeatherOverlay.invalidate();
+        });
+        slide.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(android.animation.Animator animation) {
+                if (overviewReflowAnimator == slide) overviewReflowAnimator = null;
+                for (View view : moving) {
+                    view.setTranslationX(0f);
+                    view.setTranslationY(0f);
+                }
+                if (tileWeatherOverlay != null) tileWeatherOverlay.markExposureDirty();
+            }
+        });
+        slide.start();
+    }
+
+    private void settleDroppedOverviewCard(View card) {
+        if (card == null || !animationsAllowed()) return;
+        card.setAlpha(0.6f);
+        card.setScaleX(0.97f);
+        card.setScaleY(0.97f);
+        ViewMotion.of(card).alpha(1f).scaleX(1f).scaleY(1f).setDuration(200L)
+                .setInterpolator(new DecelerateInterpolator(1.6f)).start();
+    }
+
     View createOverviewPlaceholder(View source, boolean tile) {
         FrameLayout placeholder = new FrameLayout(this);
         placeholder.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -842,11 +961,15 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
         state.placeholder.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             @Override public void onViewAttachedToWindow(View v) { }
             @Override public void onViewDetachedFromWindow(View v) {
-                v.removeOnAttachStateChangeListener(this);
-                if (state.placeholderAnimator == pulse) {
-                    pulse.cancel();
-                    state.placeholderAnimator = null;
-                }
+                // Moving the placeholder detaches it for a moment; only stop once it stays away.
+                getWindow().getDecorView().post(() -> {
+                    if (v.isAttachedToWindow()) return;
+                    v.removeOnAttachStateChangeListener(this);
+                    if (state.placeholderAnimator == pulse) {
+                        pulse.cancel();
+                        state.placeholderAnimator = null;
+                    }
+                });
             }
         });
         pulse.start();
@@ -880,7 +1003,7 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
     void restoreOverviewStreamDragVisuals(ArrayList<OverviewStreamSpec> stream) {
         if (stream == null) return;
         for (OverviewStreamSpec spec : stream) {
-            spec.view.animate().cancel();
+            ViewMotion.of(spec.view).cancel();
             spec.view.setAlpha(1f);
             spec.view.setScaleX(1f);
             spec.view.setScaleY(1f);
@@ -927,7 +1050,12 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
         if (direction == 0 || !overviewCanAutoScroll(viewport, direction)) return;
 
         float depth = overviewAutoScrollDepth(viewport, state.latestPointerScreenY, direction);
-        int step = Math.max(1, Math.round(dp(18) * Math.max(0.18f, depth)));
+        // The speed is set for 60 Hz frames; scale it so faster displays do not scroll faster.
+        long frameMs = android.os.SystemClock.uptimeMillis();
+        long elapsed = frameMs - state.autoScrollFrameMs;
+        state.autoScrollFrameMs = frameMs;
+        float frames = elapsed <= 0L || elapsed > 100L ? 1f : elapsed * 60f / 1000f;
+        int step = Math.max(1, Math.round(dp(18) * Math.max(0.18f, depth) * frames));
         int before = Math.max(0, viewport.getScrollY());
         int maxScrollY = overviewMaxScrollY(viewport);
         int target = Math.max(0, Math.min(maxScrollY, before + direction * step));
@@ -946,12 +1074,7 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
                 float boardX = Float.isNaN(state.latestPointerScreenX)
                         ? board.getWidth() / 2f : state.latestPointerScreenX - boardLocation[0];
                 float boardY = clippedY - boardLocation[1];
-                int insertion = overviewInsertionIndexForPosition(
-                        board, stream, state.id, boardX, boardY);
-                if (insertion != state.insertionIndex) {
-                    state.insertionIndex = insertion;
-                    rebuildOverviewStreamBoard(board, stream, state);
-                }
+                moveOverviewPlaceholder(board, stream, state, boardX, boardY);
             }
         }
 
@@ -1120,7 +1243,7 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
         status.setText(dataAgeLabel(current));
 
         displayedDaytime = safeBoolean(current, "isDaytime", true);
-        SceneSpec currentScene = SceneSpec.fromWeather(current, displayedDaytime);
+        SceneSpec currentScene = BlurTier.demoScene(SceneSpec.fromWeather(current, displayedDaytime));
         forecastPreview.setCurrentScene(currentScene);
         if (skyLayout != null) skyLayout.setScene(currentScene);
         if (headerGlass != null) headerGlass.setScene(currentScene, animationsAllowed());
@@ -1131,7 +1254,9 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
 
         ZoneId zone = responseZone(current, hourly, daily);
         JSONArray days = daily == null ? null : daily.optJSONArray("forecastDays");
-        JSONObject today = firstObject(days);
+        displayedForecastDate = LocalDate.now(zone);
+        SavedForecast.prunePastDays(days, zone, displayedForecastDate);
+        JSONObject today = SavedForecast.dayForDate(days, zone, displayedForecastDate);
         JSONObject currentTempObj = current == null ? null : current.optJSONObject("temperature");
         Double snapshotTempC = numberValue(currentTempObj, "degrees");
         if (snapshotTempC == null) snapshotTempC = numberValue(currentTempObj, "value");
@@ -1140,8 +1265,8 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
                     this,
                     snapshotTempC == null ? Double.NaN : snapshotTempC,
                     description(current));
+            persistWidgetSnapshot(current, today, hourly, zone);
         }
-        persistWidgetSnapshot(current, today, hourly, zone);
 
         renderCurrentMode();
         if (headerGlass != null) headerGlass.requestBlurRefresh();
@@ -1162,7 +1287,7 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
         heroCurrentTempText = temp == null ? "—°" : temp + "°";
         heroCurrentTempDescription = temp == null
                 ? UiTranslations.text(this, "Temperature unavailable")
-                : temp + " degrees " + temperatureUnitWord();
+                : temp + temperatureUnitSymbol();
         TextView temperature = text(heroCurrentTempText, 100, false, WHITE);
         temperature.setContentDescription(heroCurrentTempDescription);
         temperature.setGravity(Gravity.CENTER);
@@ -1176,12 +1301,10 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
         TextView subtitle = text(heroCurrentSubtitleText, 18, false, WHITE);
         StringBuilder heroSummaryDescription = new StringBuilder(condition);
         if (min != null) {
-            heroSummaryDescription.append(", low ").append(min)
-                    .append(" degrees ").append(temperatureUnitWord());
+            heroSummaryDescription.append(", ").append(min).append(temperatureUnitSymbol());
         }
         if (max != null) {
-            heroSummaryDescription.append(", high ").append(max)
-                    .append(" degrees ").append(temperatureUnitWord());
+            heroSummaryDescription.append(" / ").append(max).append(temperatureUnitSymbol());
         }
         heroCurrentSubtitleDescription = heroSummaryDescription.toString();
         subtitle.setContentDescription(heroCurrentSubtitleDescription);
@@ -1200,8 +1323,24 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
         pageContent().addView(hero);
     }
 
+    private final android.os.Handler alertHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private long nextAlertExpiry = Long.MAX_VALUE;
+    private final Runnable alertExpiryRefresh = () -> {
+        if (!isFinishing() && !isDestroyed()) rerenderOverviewPreservingScroll();
+    };
+
+    void refreshExpiredAlerts() {
+        if (nextAlertExpiry <= System.currentTimeMillis()) alertExpiryRefresh.run();
+    }
+
+    void cancelAlertExpiryRefresh() {
+        alertHandler.removeCallbacks(alertExpiryRefresh);
+        nextAlertExpiry = Long.MAX_VALUE;
+    }
+
     void addWeatherAlertsCard() {
-        if (!severeAlertsEnabled()) return;
+        cancelAlertExpiryRefresh();
+        if (!severeAlertsEnabled() || !OpenMeteoConfig.provider(this).equals(severeAlertsProvider)) return;
         OptionalDataState state;
         synchronized (optionalDataLock) {
             state = severeAlertsState;
@@ -1210,8 +1349,13 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
         if (state == null || !state.matches(
                 weatherRequestGeneration, latitude, longitude, language)
                 || state.loading || !state.available || state.details == null) return;
-        JSONArray alerts = state.details.optJSONArray("weatherAlerts");
-        if (alerts == null || alerts.length() == 0) return;
+        long now = System.currentTimeMillis();
+        JSONArray alerts = WeatherAlerts.active(state.details.optJSONArray("weatherAlerts"), now);
+        if (alerts.length() == 0) return;
+        nextAlertExpiry = WeatherAlerts.nextExpiryMillis(alerts, now);
+        if (nextAlertExpiry != Long.MAX_VALUE) {
+            alertHandler.postDelayed(alertExpiryRefresh, nextAlertExpiry - now);
+        }
         JSONObject alert = alerts.optJSONObject(0);
         if (alert == null) return;
 
@@ -1230,13 +1374,13 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
         String area = alert.optString("areaName", "").trim();
         String summary = firstNonEmpty(severity, area);
         if (!severity.isEmpty() && !area.isEmpty()) summary = severity + " · " + area;
-        if (alerts.length() > 1) summary += " · " + String.format(Locale.getDefault(),
+        if (alerts.length() > 1) summary += (summary.isEmpty() ? "" : " · ") + String.format(Locale.getDefault(),
                 UiTranslations.text(this, "%d active alerts"), alerts.length());
         TextView subtitle = text(summary, 12, false, SOFT_WHITE);
         subtitle.setMaxLines(3);
         LinearLayout.LayoutParams subtitleLp = new LinearLayout.LayoutParams(-1, -2);
         subtitleLp.topMargin = dp(5);
-        body.addView(subtitle, subtitleLp);
+        if (!summary.isEmpty()) body.addView(subtitle, subtitleLp);
         JSONObject source = alert.optJSONObject("dataSource");
         String sourceName = source == null ? "" : source.optString("name", "").trim();
         String sourceUrl = source == null ? "" : source.optString("authorityUri", "").trim();
@@ -1266,7 +1410,9 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
         pageContent().addView(alertCard, lp);
     }
 
-    void showWeatherAlertsDialog(JSONArray alerts) {
+    void showWeatherAlertsDialog(JSONArray items) {
+        JSONArray alerts = WeatherAlerts.active(items, System.currentTimeMillis());
+        if (alerts.length() == 0) return;
         Dialog dialog = new Dialog(this);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         dialog.setCancelable(true);
@@ -1355,7 +1501,15 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
             LinearLayout.LayoutParams blockLp = new LinearLayout.LayoutParams(-1, -2);
             blockLp.topMargin = dp(10);
             panel.addView(block, blockLp);
+            Long expiresAt = WeatherAlerts.expirationMillis(alert);
+            if (expiresAt != null) {
+                alertHandler.postAtTime(() -> {
+                    block.setVisibility(View.GONE);
+                    if (WeatherAlerts.active(alerts, System.currentTimeMillis()).length() == 0) dialog.dismiss();
+                }, dialog, android.os.SystemClock.uptimeMillis() + Math.max(0L, expiresAt - System.currentTimeMillis()));
+            }
         }
+        dialog.setOnDismissListener(ignored -> alertHandler.removeCallbacksAndMessages(dialog));
         Button close = button("Close");
         close.setOnClickListener(v -> dialog.dismiss());
         LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(-1, dp(46));
@@ -1437,12 +1591,13 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
                 precip.setGravity(Gravity.CENTER);
                 cell.addView(precip);
                 StringBuilder hourlyDescription = new StringBuilder(
-                        i == 0 ? "Now" : hourLabel(hour, zone));
+                        i == 0 ? UiTranslations.text(this, "Now") : hourLabel(hour, zone));
                 if (temperature != null) {
                     hourlyDescription.append(", ").append(temperature)
-                            .append(" degrees ").append(temperatureUnitWord());
+                            .append(temperatureUnitSymbol());
                 }
-                if (p > 0) hourlyDescription.append(", ").append(p).append(" percent precipitation");
+                if (p > 0) hourlyDescription.append(", ")
+                        .append(UiTranslations.text(this, "Precipitation")).append(' ').append(p).append('%');
                 configureHourPreviewCell(
                         cell,
                         hour,
@@ -1473,7 +1628,8 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
             fallback.addView(labels, new LinearLayout.LayoutParams(0, -2, 1f));
 
             Button retry = button("Retry");
-            retry.setContentDescription("Retry hourly forecast");
+            retry.setContentDescription(retry.getText() + ", "
+                    + UiTranslations.text(this, "Hourly forecast"));
             retry.setOnClickListener(v -> retryHourlyPageOne());
             fallback.addView(retry, new LinearLayout.LayoutParams(dp(78), dp(44)));
 
@@ -1585,7 +1741,7 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
                 params.width = selected.getWidth();
                 modeIndicator.setLayoutParams(params);
             }
-            modeIndicator.animate().cancel();
+            ViewMotion.of(modeIndicator).cancel();
             modeIndicator.setTranslationX(selected.getLeft());
         });
         if (isDailyForecastVisible()) details.loadVisibleHistory();
@@ -1661,8 +1817,9 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
 
         View incoming = line ? linePanel : list;
         View outgoing = line ? list : linePanel;
-        outgoing.animate().cancel();
-        incoming.animate().cancel();
+        boolean changed = incoming.getVisibility() != View.VISIBLE;
+        ViewMotion.of(outgoing).cancel();
+        ViewMotion.of(incoming).cancel();
         outgoing.setVisibility(View.GONE);
         incoming.setVisibility(View.VISIBLE);
         if (tileWeatherOverlay != null) tileWeatherOverlay.markExposureDirty();
@@ -1674,18 +1831,22 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
             indicator.setLayoutParams(params);
         }
         float targetX = selected.getLeft();
-        indicator.animate().cancel();
+        ViewMotion.of(indicator).cancel();
         if (animate) {
-            indicator.animate()
+            ViewMotion.of(indicator)
                     .translationX(targetX)
                     .setDuration(220L)
                     .setInterpolator(new DecelerateInterpolator(1.6f))
                     .start();
-            incoming.setAlpha(0f);
-            incoming.setTranslationY(dp(10));
-            incoming.animate()
+            if (changed) {
+                // Come in from the side of the tapped button, following the indicator.
+                incoming.setAlpha(0f);
+                incoming.setTranslationX(line ? -dp(28) : dp(28));
+            }
+            incoming.setTranslationY(0f);
+            ViewMotion.of(incoming)
                     .alpha(1f)
-                    .translationY(0f)
+                    .translationX(0f)
                     .setUpdateListener(animation -> {
                         if (tileWeatherOverlay != null && tileWeatherOverlay.needsPageScrollSync()) {
                             tileWeatherOverlay.invalidate();
@@ -1697,6 +1858,7 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
         } else {
             indicator.setTranslationX(targetX);
             incoming.setAlpha(1f);
+            incoming.setTranslationX(0f);
             incoming.setTranslationY(0f);
         }
         chart.playRevealAnimation(line && animate);
@@ -1753,9 +1915,10 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
         row.setFocusable(true);
         row.setBackground(previewTargetBackground(dp(25)));
 
+        boolean isToday = !yesterday && LocalDate.now(zone).equals(displayDate(day, zone));
         String dayText = yesterday ? yesterdayLabel()
-                : dayIndex == 0 ? "Today" : capitalizedDayLabel(day, zone);
-        TextView label = text(dayText, 17, dayIndex == 0, WHITE);
+                : isToday ? "Today" : capitalizedDayLabel(day, zone);
+        TextView label = text(dayText, 17, isToday, WHITE);
         TextView date = text(yesterday ? details.yesterdayDateLabel : dayDateLabel(day, zone),
                 12, false, SOFT_WHITE);
         LinearLayout dayLabels = new LinearLayout(this);
@@ -1989,7 +2152,7 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
             boolean opening = forecastDaySheet == null;
             JSONObject day = yesterday ? null : days.optJSONObject(index);
             String title = yesterday ? yesterdayLabel()
-                    : today || (target == null && index == 0)
+                    : today
                     ? UiTranslations.text(WeatherOverviewRenderingActivity.this, "Today")
                     : capitalizedDayLabel(day, zone);
             if (!today || !BuildConfig.FORECAST_WEATHER_DEMO) {
@@ -2266,7 +2429,7 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
                 detail.addView(text("The returned hourly pages ended before this date.", 12, false, HOURLY_LABEL_COLOR));
             }
 
-            if (hourlyRetryPossible(state)) {
+            if (hourlyRetryPossible(state) && !outsideHourlyHorizon(state, targetDate, zone)) {
                 Button retry = button("Retry hourly details");
                 retry.setContentDescription(retry.getText() + ", " + dayName);
                 retry.setOnClickListener(v -> ensureHourlyCoverage(targetDate, coordinator, true));
@@ -2476,7 +2639,7 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
             if (!loadingTarget && hourlyRetryPossible(state)) {
                 Button retry = button("Retry hourly details");
                 retry.setContentDescription(retry.getText() + ", " + dayName);
-                retry.setOnClickListener(v -> ensureHourlyCoverage(targetDate, coordinator));
+                retry.setOnClickListener(v -> ensureHourlyCoverage(targetDate, coordinator, true));
                 LinearLayout.LayoutParams retryLp = new LinearLayout.LayoutParams(-2, dp(40));
                 retryLp.topMargin = dp(7);
                 detail.addView(retry, retryLp);
@@ -2898,7 +3061,7 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
             heroTemperatureView.setText(tempText);
             heroTemperatureView.setContentDescription(previewTemp == null
                     ? UiTranslations.text(this, "Temperature unavailable")
-                    : previewTemp + " degrees " + temperatureUnitWord());
+                    : previewTemp + temperatureUnitSymbol());
             String previewCondition = UiTranslations.text(this, description(weather));
             String previewLabel = forecastPreview.previewLabel();
             String sub = previewLabel.isEmpty()
@@ -3650,22 +3813,21 @@ abstract class WeatherOverviewRenderingActivity extends MinuteForecastRenderingA
                 ? optionalDataStateForCurrentScope(false) : null;
         boolean showAirSource = air != null && air.available && !air.loading;
         boolean showPollenSource = pollen != null && pollen.available && !pollen.loading;
-        if (openWeather) {
-            addOpenWeatherAttribution(pageContent());
-            if (showAirSource || showPollenSource) {
-                boolean openMeteoEnv = (air != null && air.details != null && air.details.has("_openMeteo"))
-                        || (pollen != null && pollen.details != null && pollen.details.has("_openMeteo"))
-                        || !OpenMeteoConfig.isGoogle(this);
-                addDataAttribution(pageContent(), openMeteoEnv, false, showAirSource, showPollenSource, null);
-            }
-            return;
+        boolean meteoAir = showAirSource && air.details != null && air.details.has("_openMeteo");
+        boolean meteoPollen = showPollenSource && pollen.details != null && pollen.details.has("_openMeteo");
+        boolean googleWeather = !openMeteo && !openWeather;
+        boolean googleAir = showAirSource && !meteoAir;
+        boolean googlePollen = showPollenSource && !meteoPollen;
+        if (openWeather) addOpenWeatherAttribution(pageContent());
+        if (openMeteo || meteoAir || meteoPollen) {
+            JSONObject source = lastCurrentWeather == null ? null : lastCurrentWeather.optJSONObject("_openMeteo");
+            String model = source == null ? "" : source.optString("modelLabel", "");
+            if (model.isEmpty()) model = OpenMeteoConfig.modelLabel(OpenMeteoConfig.model(this));
+            addDataAttribution(pageContent(), true, openMeteo, meteoAir, meteoPollen,
+                    openMeteo ? "Open-Meteo · " + model : null);
         }
-        boolean googleEnvironment = openMeteo && !OpenMeteoConfig.isOpenMeteo(this);
-        addDataAttribution(pageContent(), openMeteo, true,
-                showAirSource && !googleEnvironment, showPollenSource && !googleEnvironment,
-                "Open-Meteo · " + OpenMeteoConfig.modelLabel(OpenMeteoConfig.model(this)));
-        if (googleEnvironment && (showAirSource || showPollenSource)) {
-            addDataAttribution(pageContent(), false, false, showAirSource, showPollenSource, null);
+        if (googleWeather || googleAir || googlePollen) {
+            addDataAttribution(pageContent(), false, googleWeather, googleAir, googlePollen, null);
         }
     }
 

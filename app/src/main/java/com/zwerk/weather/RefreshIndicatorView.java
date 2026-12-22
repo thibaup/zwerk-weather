@@ -37,6 +37,16 @@ final class RefreshIndicatorView extends View {
         setContentDescription(UiTranslations.text(getContext(), "Pull to refresh"));
     }
 
+    /** Wide enough for the longest label in the current language. */
+    int preferredWidth() {
+        textPaint.setTextSize(dp(11.5f));
+        float widest = 0f;
+        for (String label : new String[]{"Pull to refresh", "Release to refresh", "Refreshing…"}) {
+            widest = Math.max(widest, textPaint.measureText(UiTranslations.text(getContext(), label)));
+        }
+        return Math.max(dp(196), (int) Math.ceil(widest) + dp(38) + dp(18));
+    }
+
     boolean isRefreshing() {
         return refreshing;
     }
@@ -64,7 +74,7 @@ final class RefreshIndicatorView extends View {
 
     void beginPull() {
         if (refreshing) return;
-        animate().cancel();
+        ViewMotion.of(this).cancel();
         setVisibility(View.VISIBLE);
         setAlpha(0f);
         pullFraction = 0f;
@@ -74,13 +84,14 @@ final class RefreshIndicatorView extends View {
 
     void setPull(float fraction, boolean ready) {
         if (refreshing) return;
-        animate().cancel();
+        ViewMotion.of(this).cancel();
         setVisibility(View.VISIBLE);
         pullFraction = Math.max(0f, Math.min(1.28f, fraction));
         setAlpha(Math.min(1f, 0.22f + pullFraction * 0.78f));
         setTranslationY(dp(10) * (1f - Math.min(1f, pullFraction)));
         if (releaseReady != ready) {
             releaseReady = ready;
+            if (ready) performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK);
             setContentDescription(UiTranslations.text(getContext(),
                     ready ? "Release to refresh" : "Pull to refresh"));
             if (ready && isShown()) announceForAccessibility(
@@ -95,7 +106,7 @@ final class RefreshIndicatorView extends View {
             releaseReady = false;
             pullFraction = 1f;
             refreshStarted = SystemClock.uptimeMillis();
-            animate().cancel();
+            ViewMotion.of(this).cancel();
             setVisibility(View.VISIBLE);
             setAlpha(1f);
             setTranslationY(0f);
@@ -119,8 +130,8 @@ final class RefreshIndicatorView extends View {
 
     void settle() {
         if (refreshing || getVisibility() != View.VISIBLE) return;
-        animate().cancel();
-        animate()
+        ViewMotion.of(this).cancel();
+        ViewMotion.of(this)
                 .alpha(0f)
                 .translationY(-dp(8))
                 .setDuration(170L)
@@ -190,6 +201,12 @@ final class RefreshIndicatorView extends View {
                 : releaseReady ? "Release to refresh" : "Pull to refresh");
         textPaint.setColor(WHITE);
         textPaint.setTextSize(dp(11.5f));
+        // On a narrow screen a long translation still has to stay inside the pill.
+        float available = w - dp(38) - dp(14);
+        float labelWidth = textPaint.measureText(label);
+        if (available > 0f && labelWidth > available) {
+            textPaint.setTextSize(textPaint.getTextSize() * available / labelWidth);
+        }
         textPaint.getFontMetrics(textMetrics);
         float baseline = cy - (textMetrics.ascent + textMetrics.descent) / 2f;
         canvas.drawText(label, dp(38), baseline, textPaint);

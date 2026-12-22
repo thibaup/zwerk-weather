@@ -45,7 +45,11 @@ abstract class WeatherVisualEffectsActivity extends WeatherActivityFoundation {
         private int toTint;
         private long tintStarted;
         private boolean tintAnimating;
-        private boolean blurPermanentlyDisabled;
+        private boolean effectBlurDisabled;
+        private boolean layerBlurDisabled;
+        private boolean released;
+        /** Small enough for the CPU, but fine enough that moving text does not shimmer. */
+        private static final float PORTABLE_DOWNSAMPLE = 6f;
         private static final long PORTABLE_ANIMATED_BLUR_MIN_INTERVAL_MS = 80L;
         private static final long HARDWARE_ANIMATED_BLUR_MIN_INTERVAL_MS = 50L;
         private boolean oemBackdropBlurActive;
@@ -53,13 +57,13 @@ abstract class WeatherVisualEffectsActivity extends WeatherActivityFoundation {
         private boolean blurDirty = true;
         private long lastPortableBlurMs;
         private long lastHardwareBlurMs;
-        private Object blurNode;
-        private Object blurEffect;
-        private Object progressiveBlurState;
-        private int lastFloatingScrollY = Integer.MIN_VALUE;
+        private Object gpuBlurState;
         private Bitmap portableBlurBitmap;
+        private Bitmap portableSoftBitmap;
+        private Shader portableSoftMask;
         private Canvas portableBlurCanvas;
         private final SoftwareBlur portableBlur = new SoftwareBlur();
+        private final Runnable animatedRefresh = this::invalidate;
         private final AnimationPace.FrameScheduler tintFrameScheduler =
                 new AnimationPace.FrameScheduler(this);
         private boolean genericBlurLogged;
@@ -116,20 +120,13 @@ abstract class WeatherVisualEffectsActivity extends WeatherActivityFoundation {
 
         void resetBackdropCapture() {
             // Invalidate derived captures when the visible page changes.
-            discardRenderNode(blurNode);
-            blurNode = null;
-            blurEffect = null;
-            if (Build.VERSION.SDK_INT >= 31 && progressiveBlurState != null) {
-                Api31HeaderBlur.discard(progressiveBlurState);
-            }
-            progressiveBlurState = null;
-            lastFloatingScrollY = Integer.MIN_VALUE;
+            discardGpuBlur();
             requestBlurRefresh();
         }
 
-        void requestAnimatedBackdropRefresh() {
+        void requestAnimatedBackdropRefresh(long frameDelayMs) {
             if (oemBackdropBlurActive || getVisibility() != VISIBLE) return;
-            boolean softwarePath = Build.VERSION.SDK_INT < 31 || blurPermanentlyDisabled;
+            boolean softwarePath = !usesEffectBlur() && !usesLayerBlur();
             long perfIntervalMs = weatherPreferences == null
                     ? 0L : weatherPreferences.animationFrameIntervalMs();
             long calmOrThrottledIntervalMs = perfIntervalMs > 0L
@@ -150,34 +147,71 @@ abstract class WeatherVisualEffectsActivity extends WeatherActivityFoundation {
                 }
             }
             blurDirty = true;
-            postInvalidateOnAnimation();
+            // Joins the sky's next frame instead of adding one of its own.
+            removeCallbacks(animatedRefresh);
+            postOnAnimationDelayed(animatedRefresh, frameDelayMs);
         }
 
         void release() {
             tintFrameScheduler.cancel();
+            removeCallbacks(animatedRefresh);
             if (source != null) source.removeOnLayoutChangeListener(sourceLayoutListener);
             if (Build.VERSION.SDK_INT >= 31 && oemBackdropBlurActive) Api31OplusHeaderBlur.clear(this);
             oemBackdropBlurActive = false;
             notifyOemBlurStateChanged();
-            blurPermanentlyDisabled = true;
-            discardRenderNode(blurNode);
-            blurNode = null;
-            blurEffect = null;
-            if (Build.VERSION.SDK_INT >= 31 && progressiveBlurState != null) {
-                Api31HeaderBlur.discard(progressiveBlurState);
-            }
-            progressiveBlurState = null;
-            lastFloatingScrollY = Integer.MIN_VALUE;
+            released = true;
+            discardGpuBlur();
             releasePortableBlurBuffer();
             blurMaskShader = null;
+            portableSoftMask = null;
             pinnedTintShader = null;
+        }
+
+        private boolean usesEffectBlur() {
+            return BlurTier.effect() && !effectBlurDisabled && !released;
+        }
+
+        private boolean usesLayerBlur() {
+            return BlurTier.layers() && !layerBlurDisabled && !released;
+        }
+
+        private void discardGpuBlur() {
+            if (Build.VERSION.SDK_INT >= 29 && gpuBlurState != null) GpuHeaderBlur.discard(gpuBlurState);
+            gpuBlurState = null;
+        }
+
+        /** Tries the platform effect first, then chained layers, before leaving the GPU. */
+        private boolean drawGpuBlur(Canvas canvas) {
+            if (Build.VERSION.SDK_INT < 29 || !canvas.isHardwareAccelerated()
+                    || source == null || getWidth() <= 0 || getHeight() <= 0) return false;
+            while (usesEffectBlur() || usesLayerBlur()) {
+                boolean effects = usesEffectBlur();
+                try {
+                    boolean refreshed = blurDirty;
+                    if (!GpuHeaderBlur.draw(this, canvas, blurDirty, effects)) return false;
+                    if (refreshed) lastHardwareBlurMs = SystemClock.uptimeMillis();
+                    blurDirty = false;
+                    if (!genericBlurLogged) {
+                        genericBlurLogged = true;
+                        Log.d(LOG_TAG, (floating ? "dock" : "header")
+                                + (effects ? " blur=render-effect" : " blur=layers"));
+                    }
+                    return true;
+                } catch (Throwable unavailable) {
+                    if (effects) effectBlurDisabled = true;
+                    else layerBlurDisabled = true;
+                    discardGpuBlur();
+                    blurDirty = true;
+                }
+            }
+            return false;
         }
 
         @Override
         protected void onAttachedToWindow() {
             super.onAttachedToWindow();
             // Use portable blur for the dock; Oplus cannot reliably clip its rounded outline.
-            if (!floating && !BuildConfig.FORCE_GENERIC_HEADER_BLUR
+            if (!floating && !BuildConfig.FORCE_GENERIC_HEADER_BLUR && BlurTier.oem()
                     && Build.VERSION.SDK_INT >= 31 && !oemBackdropBlurActive) {
                 oemBackdropBlurActive = Api31OplusHeaderBlur.apply(this);
                 if (oemBackdropBlurActive) Log.d(LOG_TAG, "header blur=oem-gradient");
@@ -243,15 +277,19 @@ abstract class WeatherVisualEffectsActivity extends WeatherActivityFoundation {
                 blurMaskShader = null;
                 return;
             }
-            blurMaskShader = new LinearGradient(
-                    0, 0, 0, h,
-                    new int[]{Color.WHITE, Color.WHITE,
-                            Color.argb(234, 255, 255, 255),
-                            Color.argb(104, 255, 255, 255), Color.TRANSPARENT},
-                    new float[]{0f, 0.60f, 0.76f, 0.90f, 1f},
+            blurMaskShader = verticalFade(h, 0.56f, floating ? 1f : 0.84f);
+            portableSoftMask = verticalFade(h, 0.89f, 1f);
+        }
+
+        private Shader verticalFade(float h, float opaqueUntil, float clearFrom) {
+            float span = clearFrom - opaqueUntil;
+            return new LinearGradient(0, 0, 0, h,
+                    new int[]{Color.WHITE, Color.WHITE, Color.argb(215, 255, 255, 255),
+                            Color.argb(128, 255, 255, 255), Color.argb(40, 255, 255, 255),
+                            Color.TRANSPARENT},
+                    new float[]{0f, opaqueUntil, opaqueUntil + span * 0.25f, opaqueUntil + span * 0.5f,
+                            opaqueUntil + span * 0.75f, clearFrom},
                     Shader.TileMode.CLAMP);
-            if (floating) blurMaskShader = new LinearGradient(0, 0, 0, h,
-                    Color.WHITE, Color.WHITE, Shader.TileMode.CLAMP);
         }
 
         @Override
@@ -267,33 +305,10 @@ abstract class WeatherVisualEffectsActivity extends WeatherActivityFoundation {
             }
             long perfIntervalMs = AnimationPace.frameIntervalMs(getContext());
             int tint = currentTint(AnimationPace.quantizedUptimeMs(SystemClock.uptimeMillis(), perfIntervalMs));
-            boolean blurDrawn = false;
-            if (!oemBackdropBlurActive && !blurPermanentlyDisabled && Build.VERSION.SDK_INT >= 31
-                    && canvas.isHardwareAccelerated()
-                    && source != null && getWidth() > 0 && getHeight() > 0) {
-                try {
-                    boolean refreshed = blurDirty;
-                    blurDrawn = Api31HeaderBlur.draw(this, canvas, blurDirty);
-                    if (blurDrawn && refreshed) {
-                        lastHardwareBlurMs = SystemClock.uptimeMillis();
-                    }
-                    blurDirty = false;
-                } catch (Throwable ignored) {
-                    blurPermanentlyDisabled = true;
-                    blurNode = null;
-                    blurEffect = null;
-                    Api31HeaderBlur.discard(progressiveBlurState);
-                    progressiveBlurState = null;
-                }
-            }
-            if (!oemBackdropBlurActive && !blurDrawn && (floating || source != null)) {
-                blurDrawn = drawPortableHeaderBlur(canvas);
-            }
-            if (!oemBackdropBlurActive && blurDrawn && !genericBlurLogged) {
+            if (!drawGpuBlur(canvas) && (floating || source != null)
+                    && drawPortableHeaderBlur(canvas) && !genericBlurLogged) {
                 genericBlurLogged = true;
-                Log.d(LOG_TAG, Build.VERSION.SDK_INT >= 31 && !blurPermanentlyDisabled
-                        ? "header blur=platform-gradient"
-                        : "header blur=portable-gradient");
+                Log.d(LOG_TAG, (floating ? "dock" : "header") + " blur=software");
             }
 
             if (!floating) {
@@ -385,10 +400,7 @@ abstract class WeatherVisualEffectsActivity extends WeatherActivityFoundation {
                     } finally {
                         portableBlurCanvas.restoreToCount(offscreenSave);
                     }
-                    float radius = backdropBlurRadius();
-                    portableBlur.apply(portableBlurBitmap,
-                            radius * portableBlurBitmap.getWidth() / portableBlurDestination.width(),
-                            radius * portableBlurBitmap.getHeight() / portableBlurDestination.height());
+                    blurPortableCapture();
                     blurDirty = false;
                     lastPortableBlurMs = SystemClock.uptimeMillis();
                 }
@@ -405,31 +417,48 @@ abstract class WeatherVisualEffectsActivity extends WeatherActivityFoundation {
                 return true;
             }
 
+            // Two blur strengths under separate fades, so the strip sharpens gradually downwards.
+            drawPortableLevel(canvas, portableSoftBitmap, portableSoftMask);
+            drawPortableLevel(canvas, portableBlurBitmap, blurMaskShader);
+            return true;
+        }
+
+        private void blurPortableCapture() {
+            float scaleX = portableBlurBitmap.getWidth() / portableBlurDestination.width();
+            float scaleY = portableBlurBitmap.getHeight() / portableBlurDestination.height();
+            float sigma = BlurTier.sigmaForRadius(backdropBlurRadius());
+            float remaining = sigma;
+            if (portableSoftBitmap != null) {
+                float soft = sigma * 0.26f;
+                portableBlur.apply(portableBlurBitmap, soft * scaleX, soft * scaleY);
+                portableBlur.copyLastResultTo(portableSoftBitmap);
+                remaining = (float) Math.sqrt(sigma * sigma - soft * soft);
+            }
+            portableBlur.apply(portableBlurBitmap, remaining * scaleX, remaining * scaleY);
+        }
+
+        private void drawPortableLevel(Canvas canvas, Bitmap level, Shader mask) {
+            if (level == null || mask == null) return;
             int layer = canvas.saveLayer(0, 0, getWidth(), getHeight(), null);
             portableBlurPaint.setAlpha(255);
-            canvas.drawBitmap(
-                    portableBlurBitmap, null, portableBlurDestination, portableBlurPaint);
-
-            float strength = backdropBlurStrength();
-            blurMaskPaint.setShader(blurMaskShader);
-            blurMaskPaint.setAlpha(Math.round(255f * strength));
+            canvas.drawBitmap(level, null, portableBlurDestination, portableBlurPaint);
+            blurMaskPaint.setShader(mask);
+            blurMaskPaint.setAlpha(255);
             blurMaskPaint.setXfermode(portableBlurMaskMode);
             canvas.drawRect(0, 0, getWidth(), getHeight(), blurMaskPaint);
             blurMaskPaint.setXfermode(null);
             blurMaskPaint.setShader(null);
-            blurMaskPaint.setAlpha(255);
             canvas.restoreToCount(layer);
-            return true;
         }
 
         private boolean ensurePortableBlurBuffer() {
             float radius = backdropBlurRadius();
-            int gutter = (int) Math.ceil(radius * 3f);
+            int gutter = (int) Math.ceil(radius * 2f);
             if (floating) portableBlurDestination.set(-gutter, -gutter,
                     getWidth() + gutter, getHeight() + gutter);
             else portableBlurDestination.set(0, 0, getWidth(), getHeight() + gutter);
-            int width = Math.max(1, (int) Math.ceil(portableBlurDestination.width() / 10f));
-            int height = Math.max(1, (int) Math.ceil(portableBlurDestination.height() / 10f));
+            int width = Math.max(1, (int) Math.ceil(portableBlurDestination.width() / PORTABLE_DOWNSAMPLE));
+            int height = Math.max(1, (int) Math.ceil(portableBlurDestination.height() / PORTABLE_DOWNSAMPLE));
             if (portableBlurBitmap != null
                     && !portableBlurBitmap.isRecycled()
                     && portableBlurBitmap.getWidth() == width
@@ -441,6 +470,8 @@ abstract class WeatherVisualEffectsActivity extends WeatherActivityFoundation {
             try {
                 portableBlurBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
                 portableBlurCanvas = new Canvas(portableBlurBitmap);
+                portableSoftBitmap = floating ? null
+                        : Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
                 blurDirty = true;
                 return true;
             } catch (Throwable ignored) {
@@ -454,16 +485,12 @@ abstract class WeatherVisualEffectsActivity extends WeatherActivityFoundation {
             portableBlurCanvas = null;
             // A recorded hardware canvas may still reference the previous bitmap.
             portableBlurBitmap = null;
+            portableSoftBitmap = null;
             blurDirty = true;
         }
 
         private float backdropBlurRadius() {
             return Math.min(80f, getResources().getDisplayMetrics().density * (floating ? 20f : 18f));
-        }
-
-        private float backdropBlurStrength() {
-            // Keep coverage steady as content enters the strip when scrolling up.
-            return floating ? 1f : 0.94f;
         }
     }
 
@@ -515,55 +542,241 @@ abstract class WeatherVisualEffectsActivity extends WeatherActivityFoundation {
         }
     }
 
-    @androidx.annotation.RequiresApi(31)
-    static final class Api31HeaderBlur {
+    /** Progressive header and dock glass, built from render effects or, below Android 12, layers. */
+    @androidx.annotation.RequiresApi(29)
+    static final class GpuHeaderBlur {
+        private static final int LEVELS = 4;
+        private static final float CAPTURE_SCALE = 0.5f;
         private static final float[] LEVEL_RADII_DP = {2.5f, 6.5f, 13.0f, 22.0f};
         private static final float[] LEVEL_SCALES = {0.5f, 0.5f, 0.35f, 0.25f};
         private static final float[] FADE_START_FRAC = {0.90f, 0.80f, 0.68f, 0.56f};
         private static final float[] FADE_END_FRAC = {1.00f, 0.94f, 0.86f, 0.76f};
         private static final float[] BAND_TOP_FRAC = {0.78f, 0.66f, 0.54f, 0.00f};
         private static final float[] BAND_BOT_FRAC = {1.00f, 0.95f, 0.87f, 0.77f};
-        private static final float[] LEVEL_SATURATION = {1.03f, 1.08f, 1.08f, 1.08f};
+        private static final float HEADER_SATURATION = 1.08f;
+        private static final float DOCK_SATURATION = 1.15f;
+        private static final float DOCK_ALPHA = 244f / 255f;
 
-        private static final class ProgressiveState {
-            android.graphics.RenderNode rawNode;
-            final android.graphics.RenderNode[] levelNodes = new android.graphics.RenderNode[4];
-            final android.graphics.RenderEffect[] levelEffects = new android.graphics.RenderEffect[4];
-            android.graphics.RenderNode compositeNode;
-            final LinearGradient[] levelMasks = new LinearGradient[4];
+        private static final class State {
+            final boolean effects;
+            final Paint capturePaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+            /** The sharp backdrop, rasterized once and shared by every blur level. */
+            final android.graphics.RenderNode capture = new android.graphics.RenderNode("ZwerkGlassCapture");
+            final android.graphics.RenderNode composite = new android.graphics.RenderNode("ZwerkGlassProgressive");
+            final android.graphics.RenderNode[] levels = new android.graphics.RenderNode[LEVELS];
+            final float[] levelRadii = new float[LEVELS];
+            final LinearGradient[] masks = new LinearGradient[LEVELS];
+            LayerBlur layerBlur;
             int maskHeight = -1;
-            float cachedDensity = -1f;
-            int cachedWidth = -1;
-            int cachedHeight = -1;
-            int lastScrollY = Integer.MIN_VALUE;
+            int width = -1;
+            int height = -1;
+            int scrollY = Integer.MIN_VALUE;
+
+            State(boolean effects) {
+                this.effects = effects;
+                capture.setUseCompositingLayer(true, capturePaint);
+                composite.setUseCompositingLayer(true, null);
+            }
+
+            boolean needsRecord(int width, int height, int scrollY) {
+                boolean changed = this.width != width || this.height != height || this.scrollY != scrollY;
+                this.width = width;
+                this.height = height;
+                this.scrollY = scrollY;
+                return changed;
+            }
 
             void discard() {
-                if (rawNode != null) rawNode.discardDisplayList();
-                if (compositeNode != null) compositeNode.discardDisplayList();
-                for (android.graphics.RenderNode node : levelNodes) {
-                    if (node != null) node.discardDisplayList();
+                capture.discardDisplayList();
+                composite.discardDisplayList();
+                for (android.graphics.RenderNode level : levels) {
+                    if (level != null) level.discardDisplayList();
                 }
+                if (layerBlur != null) layerBlur.release();
             }
         }
 
-        private Api31HeaderBlur() { }
+        private GpuHeaderBlur() { }
 
         static void discard(Object state) {
-            if (state instanceof ProgressiveState) {
-                ((ProgressiveState) state).discard();
+            if (state instanceof State) ((State) state).discard();
+        }
+
+        static boolean draw(HeaderGlassView owner, Canvas canvas, boolean refresh, boolean effects) {
+            State state = (State) owner.gpuBlurState;
+            if (state == null || state.effects != effects) {
+                if (state != null) state.discard();
+                state = new State(effects);
+                owner.gpuBlurState = state;
+                refresh = true;
+            }
+            int scrollY = owner.source != null ? owner.source.getScrollY() : 0;
+            refresh |= state.needsRecord(owner.getWidth(), owner.getHeight(), scrollY);
+            if (owner.floating) drawDock(owner, state, canvas, refresh);
+            else drawHeader(owner, state, canvas, refresh);
+            return true;
+        }
+
+        private static void drawHeader(HeaderGlassView owner, State state, Canvas canvas, boolean refresh) {
+            int width = owner.getWidth();
+            int height = owner.getHeight();
+            if (state.maskHeight != height) {
+                for (int i = 0; i < LEVELS; i++) {
+                    state.masks[i] = smoothVerticalFade(
+                            FADE_START_FRAC[i] * height, FADE_END_FRAC[i] * height);
+                }
+                state.maskHeight = height;
+                refresh = true;
+            }
+            if (refresh || !state.composite.hasDisplayList()) {
+                float density = owner.getResources().getDisplayMetrics().density;
+                float maxRadius = levelRadius(density, LEVELS - 1);
+                int captureHeight = height + Math.max(4, (int) Math.ceil(maxRadius * 2f));
+                if (state.effects) {
+                    captureOnce(state, width, captureHeight, owner::drawBackdropSource);
+                    for (int i = 0; i < LEVELS; i++) {
+                        recordEffectLevel(state, i, width, captureHeight, LEVEL_SCALES[i],
+                                levelRadius(density, i), HEADER_SATURATION, 1f);
+                    }
+                } else {
+                    if (state.layerBlur == null) {
+                        float[] strengths = new float[LEVELS];
+                        for (int i = 0; i < LEVELS; i++) {
+                            strengths[i] = BlurTier.sigmaForRadius(levelRadius(density, i))
+                                    / BlurTier.sigmaForRadius(maxRadius);
+                        }
+                        state.layerBlur = new LayerBlur(
+                                "ZwerkHeaderBlur", HEADER_SATURATION, 0.5f, strengths);
+                    }
+                    state.layerBlur.record(width, captureHeight,
+                            BlurTier.sigmaForRadius(maxRadius), 0d, state.scrollY,
+                            target -> owner.drawSkyBackdrop(target, false),
+                            owner::drawBackdropSource);
+                }
+                recordComposite(owner, state, width, height, captureHeight, density);
+            }
+            canvas.drawRenderNode(state.composite);
+        }
+
+        private static void recordComposite(HeaderGlassView owner, State state,
+                int width, int height, int captureHeight, float density) {
+            state.composite.setPosition(0, 0, width, height);
+            android.graphics.RecordingCanvas canvas = state.composite.beginRecording(width, height);
+            Paint mask = owner.blurMaskPaint;
+            mask.setAntiAlias(false);
+            mask.setAlpha(255);
+            mask.setBlendMode(android.graphics.BlendMode.DST_IN);
+            try {
+                for (int i = 0; i < LEVELS; i++) {
+                    float top = (float) Math.floor(BAND_TOP_FRAC[i] * height);
+                    float bottom = (float) Math.min(height, Math.ceil(BAND_BOT_FRAC[i] * height) + 2.0);
+                    if (bottom <= top) continue;
+                    int layer = canvas.saveLayer(0f, top, width, bottom, null);
+                    if (state.effects) {
+                        drawLevel(canvas, state.levels[i], width, captureHeight);
+                    } else {
+                        state.layerBlur.draw(canvas, i);
+                    }
+                    mask.setShader(state.masks[i]);
+                    canvas.drawRect(0f, top - 1f, width, bottom + 1f, mask);
+                    canvas.restoreToCount(layer);
+                }
+            } finally {
+                mask.setBlendMode(null);
+                mask.setShader(null);
+                mask.setAntiAlias(true);
+                state.composite.endRecording();
             }
         }
 
-        private static android.graphics.RenderEffect createVibrantBlurEffect(
-                float rx, float ry, float saturation) {
-            android.graphics.RenderEffect blur = android.graphics.RenderEffect.createBlurEffect(
-                    Math.max(0.1f, rx), Math.max(0.1f, ry), Shader.TileMode.CLAMP);
-            android.graphics.ColorMatrix cm = new android.graphics.ColorMatrix();
-            cm.setSaturation(saturation);
-            return android.graphics.RenderEffect.createChainEffect(
-                    android.graphics.RenderEffect.createColorFilterEffect(
-                            new android.graphics.ColorMatrixColorFilter(cm)),
-                    blur);
+        private static void drawDock(HeaderGlassView owner, State state, Canvas canvas, boolean refresh) {
+            float radius = owner.backdropBlurRadius();
+            int gutter = Math.round(radius * 2f);
+            int width = owner.getWidth() + gutter * 2;
+            int height = owner.getHeight() + gutter * 2;
+            LayerSource source = target -> {
+                target.translate(gutter, gutter);
+                owner.drawBackdropSource(target);
+            };
+            boolean recorded = state.effects
+                    ? state.levels[0] != null && state.levels[0].hasDisplayList()
+                    : state.layerBlur != null && state.layerBlur.isRecorded(width, height);
+            if (refresh || !recorded) {
+                if (state.effects) {
+                    captureOnce(state, width, height, source);
+                    recordEffectLevel(state, 0, width, height, CAPTURE_SCALE,
+                            radius, DOCK_SATURATION, DOCK_ALPHA);
+                } else {
+                    if (state.layerBlur == null) {
+                        state.layerBlur = new LayerBlur("ZwerkDockBlur", DOCK_SATURATION, 0.5f);
+                        state.layerBlur.setAlpha(DOCK_ALPHA);
+                    }
+                    state.layerBlur.record(width, height, BlurTier.sigmaForRadius(radius),
+                            0d, state.scrollY, null, source::draw);
+                }
+            }
+            int save = canvas.save();
+            canvas.translate(-gutter, -gutter);
+            if (state.effects) drawLevel(canvas, state.levels[0], width, height);
+            else state.layerBlur.draw(canvas);
+            canvas.restoreToCount(save);
+        }
+
+        private interface LayerSource {
+            void draw(Canvas canvas);
+        }
+
+        private static void captureOnce(State state, int width, int height, LayerSource source) {
+            int captureWidth = Math.max(1, Math.round(width * CAPTURE_SCALE));
+            int captureHeight = Math.max(1, Math.round(height * CAPTURE_SCALE));
+            state.capture.setPosition(0, 0, captureWidth, captureHeight);
+            android.graphics.RecordingCanvas canvas =
+                    state.capture.beginRecording(captureWidth, captureHeight);
+            try {
+                canvas.scale(captureWidth / (float) width, captureHeight / (float) height);
+                source.draw(canvas);
+            } finally {
+                state.capture.endRecording();
+            }
+        }
+
+        private static void recordEffectLevel(State state, int index, int width, int height,
+                float scale, float radius, float saturation, float alpha) {
+            if (Build.VERSION.SDK_INT < 31) return;
+            int levelWidth = Math.max(1, Math.round(width * scale));
+            int levelHeight = Math.max(1, Math.round(height * scale));
+            android.graphics.RenderNode level = state.levels[index];
+            if (level == null) {
+                level = new android.graphics.RenderNode("ZwerkGlassLevel" + index);
+                level.setAlpha(alpha);
+                state.levels[index] = level;
+                state.levelRadii[index] = -1f;
+            }
+            if (state.levelRadii[index] != radius * scale) {
+                state.levelRadii[index] = radius * scale;
+                Api31Effects.setVibrantBlur(level, radius * scale, saturation);
+            }
+            level.setPosition(0, 0, levelWidth, levelHeight);
+            android.graphics.RecordingCanvas canvas = level.beginRecording(levelWidth, levelHeight);
+            try {
+                canvas.scale(levelWidth / (float) state.capture.getWidth(),
+                        levelHeight / (float) state.capture.getHeight());
+                canvas.drawRenderNode(state.capture);
+            } finally {
+                level.endRecording();
+            }
+        }
+
+        private static void drawLevel(Canvas canvas, android.graphics.RenderNode level,
+                int width, int height) {
+            int save = canvas.save();
+            canvas.scale(width / (float) level.getWidth(), height / (float) level.getHeight());
+            canvas.drawRenderNode(level);
+            canvas.restoreToCount(save);
+        }
+
+        private static float levelRadius(float density, int level) {
+            return Math.min(80f, density * LEVEL_RADII_DP[level]);
         }
 
         private static LinearGradient smoothVerticalFade(float fullEndY, float zeroEndY) {
@@ -580,172 +793,20 @@ abstract class WeatherVisualEffectsActivity extends WeatherActivityFoundation {
                     new float[]{0f, 0.20f, 0.50f, 0.80f, 1f},
                     Shader.TileMode.CLAMP);
         }
+    }
 
-        static boolean draw(
-                HeaderGlassView owner, Canvas canvas, boolean refresh) {
-            if (owner.floating) return drawFloating(owner, canvas, refresh);
-            int width = owner.getWidth();
-            int height = owner.getHeight();
-            if (width <= 0 || height <= 0) return false;
+    @androidx.annotation.RequiresApi(31)
+    private static final class Api31Effects {
+        private Api31Effects() { }
 
-            float density = owner.getResources().getDisplayMetrics().density;
-            float maxRadius = Math.min(80f, density * 22f);
-            int gutter = Math.max(4, (int) Math.ceil(maxRadius * 2f));
-            int captureHeight = height + gutter;
-
-            ProgressiveState state = owner.progressiveBlurState instanceof ProgressiveState
-                    ? (ProgressiveState) owner.progressiveBlurState : null;
-            if (state == null) {
-                state = new ProgressiveState();
-                state.rawNode = new android.graphics.RenderNode("ZwerkHeaderRaw");
-                state.rawNode.setClipToBounds(false);
-                state.compositeNode = new android.graphics.RenderNode("ZwerkHeaderProgressive");
-                state.compositeNode.setUseCompositingLayer(true, null);
-                for (int i = 0; i < 4; i++) {
-                    state.levelNodes[i] = new android.graphics.RenderNode("ZwerkHeaderBlurL" + i);
-                }
-                owner.progressiveBlurState = state;
-                refresh = true;
-            }
-
-            if (state.maskHeight != height) {
-                for (int i = 0; i < 4; i++) {
-                    state.levelMasks[i] = smoothVerticalFade(
-                            FADE_START_FRAC[i] * height,
-                            FADE_END_FRAC[i] * height);
-                }
-                state.maskHeight = height;
-                refresh = true;
-            }
-
-            boolean sizeChanged = state.cachedWidth != width || state.cachedHeight != height;
-            boolean densityChanged = Math.abs(state.cachedDensity - density) > 0.01f;
-            int srcScrollY = owner.source != null ? owner.source.getScrollY() : 0;
-            boolean scrollChanged = state.lastScrollY != srcScrollY;
-            if (refresh || scrollChanged || sizeChanged || densityChanged || !state.compositeNode.hasDisplayList()) {
-                state.rawNode.setPosition(0, 0, width, captureHeight);
-                android.graphics.RecordingCanvas rawRec = state.rawNode.beginRecording(width, captureHeight);
-                try {
-                    owner.drawBackdropSource(rawRec);
-                } finally {
-                    state.rawNode.endRecording();
-                }
-
-                for (int i = 0; i < 4; i++) {
-                    int lw = Math.max(1, Math.round(width * LEVEL_SCALES[i]));
-                    int lh = Math.max(1, Math.round(captureHeight * LEVEL_SCALES[i]));
-                    float sx = lw / (float) width;
-                    float sy = lh / (float) captureHeight;
-                    android.graphics.RenderNode lvl = state.levelNodes[i];
-                    boolean lvlSizeChanged = lvl.getWidth() != lw || lvl.getHeight() != lh;
-                    if (state.levelEffects[i] == null || lvlSizeChanged || densityChanged) {
-                        float baseR = Math.min(80f, density * LEVEL_RADII_DP[i]);
-                        state.levelEffects[i] = createVibrantBlurEffect(
-                                baseR * sx, baseR * sy, LEVEL_SATURATION[i]);
-                        lvl.setRenderEffect(state.levelEffects[i]);
-                    }
-                    lvl.setPosition(0, 0, lw, lh);
-                    android.graphics.RecordingCanvas lvlRec = lvl.beginRecording(lw, lh);
-                    try {
-                        if (lw != width || lh != captureHeight) {
-                            lvlRec.scale(sx, sy);
-                        }
-                        lvlRec.drawRenderNode(state.rawNode);
-                    } finally {
-                        lvl.endRecording();
-                    }
-                }
-
-                state.compositeNode.setPosition(0, 0, width, height);
-                android.graphics.RecordingCanvas comp = state.compositeNode.beginRecording(width, height);
-                try {
-                    for (int i = 0; i < 4; i++) {
-                        float topY = (float) Math.floor(BAND_TOP_FRAC[i] * height);
-                        float botY = (float) Math.min(height, Math.ceil(BAND_BOT_FRAC[i] * height) + 2.0);
-                        if (botY <= topY) continue;
-                        android.graphics.RenderNode lvl = state.levelNodes[i];
-                        int layer = comp.saveLayer(0f, topY, width, botY, null);
-                        int s = comp.save();
-                        if (lvl.getWidth() != width || lvl.getHeight() != captureHeight) {
-                            comp.scale(width / (float) lvl.getWidth(),
-                                    captureHeight / (float) lvl.getHeight());
-                        }
-                        comp.drawRenderNode(lvl);
-                        comp.restoreToCount(s);
-
-                        owner.blurMaskPaint.setAntiAlias(false);
-                        owner.blurMaskPaint.setShader(state.levelMasks[i]);
-                        owner.blurMaskPaint.setAlpha(255);
-                        owner.blurMaskPaint.setBlendMode(android.graphics.BlendMode.DST_IN);
-                        comp.drawRect(0f, topY - 1f, width, botY + 1f, owner.blurMaskPaint);
-                        owner.blurMaskPaint.setBlendMode(null);
-                        owner.blurMaskPaint.setShader(null);
-                        owner.blurMaskPaint.setAntiAlias(true);
-                        comp.restoreToCount(layer);
-                    }
-                } finally {
-                    state.compositeNode.endRecording();
-                }
-
-                state.cachedWidth = width;
-                state.cachedHeight = height;
-                state.cachedDensity = density;
-                state.lastScrollY = srcScrollY;
-            }
-
-            canvas.drawRenderNode(state.compositeNode);
-            return true;
-        }
-
-        private static boolean drawFloating(HeaderGlassView owner, Canvas canvas, boolean refresh) {
-            int width = owner.getWidth();
-            int height = owner.getHeight();
-            if (width <= 0 || height <= 0) return false;
-            float radius = owner.backdropBlurRadius();
-            int gutter = Math.round(radius * 2f);
-            int fullW = width + gutter * 2;
-            int fullH = height + gutter * 2;
-            int blurW = Math.max(1, Math.round(fullW * 0.5f));
-            int blurH = Math.max(1, Math.round(fullH * 0.5f));
-            float sx = blurW / (float) fullW;
-            float sy = blurH / (float) fullH;
-
-            android.graphics.RenderNode node = owner.blurNode instanceof android.graphics.RenderNode
-                    ? (android.graphics.RenderNode) owner.blurNode : null;
-            if (node == null) {
-                node = new android.graphics.RenderNode("ZwerkWeatherNavigationGlass");
-                owner.blurNode = node;
-                node.setAlpha(244f / 255f);
-                owner.blurEffect = null;
-                refresh = true;
-            }
-            if (owner.blurEffect == null || node.getWidth() != blurW || node.getHeight() != blurH) {
-                android.graphics.RenderEffect effect = createVibrantBlurEffect(
-                        radius * sx, radius * sy, 1.15f);
-                owner.blurEffect = effect;
-                node.setRenderEffect(effect);
-                refresh = true;
-            }
-            int srcScrollY = owner.source != null ? owner.source.getScrollY() : 0;
-            boolean scrollChanged = owner.lastFloatingScrollY != srcScrollY;
-            if (refresh || scrollChanged || node.getWidth() != blurW || node.getHeight() != blurH) {
-                node.setPosition(0, 0, blurW, blurH);
-                android.graphics.RecordingCanvas recording = node.beginRecording(blurW, blurH);
-                try {
-                    recording.scale(sx, sy);
-                    recording.translate(gutter, gutter);
-                    owner.drawBackdropSource(recording);
-                } finally {
-                    node.endRecording();
-                }
-                owner.lastFloatingScrollY = srcScrollY;
-            }
-            int save = canvas.save();
-            canvas.translate(-gutter, -gutter);
-            canvas.scale(fullW / (float) blurW, fullH / (float) blurH);
-            canvas.drawRenderNode(node);
-            canvas.restoreToCount(save);
-            return true;
+        static void setVibrantBlur(android.graphics.RenderNode node, float radius, float saturation) {
+            android.graphics.RenderEffect blur = android.graphics.RenderEffect.createBlurEffect(
+                    Math.max(0.1f, radius), Math.max(0.1f, radius), Shader.TileMode.CLAMP);
+            android.graphics.ColorMatrix matrix = new android.graphics.ColorMatrix();
+            matrix.setSaturation(saturation);
+            node.setRenderEffect(android.graphics.RenderEffect.createChainEffect(
+                    android.graphics.RenderEffect.createColorFilterEffect(
+                            new android.graphics.ColorMatrixColorFilter(matrix)), blur));
         }
     }
 
@@ -781,6 +842,9 @@ abstract class WeatherVisualEffectsActivity extends WeatherActivityFoundation {
         private Bitmap outgoingSnapshot;
         private final SkyRenderLayer ambientLayer = new SkyRenderLayer("ZwerkWeatherSky");
         private float skyRenderScale;
+        private boolean ambientDirty = true;
+        private long ambientRecordedNow;
+        private SceneSpec ambientRecordedSpec;
         private long transitionStarted;
         private long thunderStarted;
         private boolean animationRunning = true;
@@ -811,6 +875,12 @@ abstract class WeatherVisualEffectsActivity extends WeatherActivityFoundation {
         private long animationFrameIntervalMs;
         private final AnimationPace.FrameScheduler frameScheduler = new AnimationPace.FrameScheduler(this);
         private boolean platformBackgroundBlurDisabled;
+        private boolean layerBackgroundBlurDisabled;
+        private Object backgroundLayerBlur;
+        private final SoftwareBlur portableBlur = new SoftwareBlur();
+        private long portableBlurLastMs = -1L;
+        private float portableBlurLastDepth = -1f;
+        private long portableBlurCostNs;
         private String cachedSkyBitmapKey;
         private Bitmap cachedSkyBitmap;
 
@@ -823,6 +893,7 @@ abstract class WeatherVisualEffectsActivity extends WeatherActivityFoundation {
             setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             setChildrenDrawingOrderEnabled(false);
             atmosphere.setOnTexturesReady(() -> {
+                ambientDirty = true;
                 if (isAttachedToWindow()) postInvalidate();
             });
         }
@@ -844,7 +915,7 @@ abstract class WeatherVisualEffectsActivity extends WeatherActivityFoundation {
             animationFrameIntervalMs = clamped;
             frameScheduler.resetPendingForIntervalChange();
             if (isActivelyAnimating() && isAttachedToWindow()) {
-                frameScheduler.schedule(animationFrameIntervalMs);
+                scheduleNextAnimationFrame();
             }
         }
 
@@ -865,6 +936,12 @@ abstract class WeatherVisualEffectsActivity extends WeatherActivityFoundation {
             frameScheduler.cancel();
         }
 
+        private void requestAnimatedGlassRefresh() {
+            long frameDelayMs = frameScheduler.nextFrameDelayMs(animationFrameIntervalMs);
+            if (headerGlass != null) headerGlass.requestAnimatedBackdropRefresh(frameDelayMs);
+            if (bottomGlass != null) bottomGlass.requestAnimatedBackdropRefresh(frameDelayMs);
+        }
+
         private void scheduleNextAnimationFrame() {
             frameScheduler.schedule(animationFrameIntervalMs);
         }
@@ -879,7 +956,9 @@ abstract class WeatherVisualEffectsActivity extends WeatherActivityFoundation {
 
         void setBackgroundBlurDepth(float depth) {
             float next = Math.max(0f, Math.min(1f, depth));
-            if (Math.abs(next - backgroundBlurDepth) < 0.004f) return;
+            // Always settle exactly on zero, or a barely visible blur keeps its GPU passes running.
+            if (next == backgroundBlurDepth
+                    || (next > 0f && Math.abs(next - backgroundBlurDepth) < 0.004f)) return;
             backgroundBlurDepth = next;
             invalidate();
         }
@@ -894,6 +973,7 @@ abstract class WeatherVisualEffectsActivity extends WeatherActivityFoundation {
                 }
                 return target.paletteScene();
             }
+            SkyAssetCache.preload(getContext(), target.base, 1);
             long now = visualNow();
             boolean animate = isActivelyAnimating();
             if (!animate) {
@@ -928,8 +1008,7 @@ abstract class WeatherVisualEffectsActivity extends WeatherActivityFoundation {
                 tileWeatherOverlay.setScene(currentSpec, thunderStarted + accumulatedPause);
             }
             if (isAttachedToWindow()) {
-                if (headerGlass != null) headerGlass.requestAnimatedBackdropRefresh();
-                if (bottomGlass != null) bottomGlass.requestAnimatedBackdropRefresh();
+                requestAnimatedGlassRefresh();
             }
             scheduleNextAnimationFrame();
             return target.paletteScene();
@@ -971,8 +1050,7 @@ abstract class WeatherVisualEffectsActivity extends WeatherActivityFoundation {
                     }
                 }
                 if (isAttachedToWindow()) {
-                    if (headerGlass != null) headerGlass.requestAnimatedBackdropRefresh();
-                    if (bottomGlass != null) bottomGlass.requestAnimatedBackdropRefresh();
+                    requestAnimatedGlassRefresh();
                 }
                 scheduleNextAnimationFrame();
             } else {
@@ -1043,6 +1121,7 @@ abstract class WeatherVisualEffectsActivity extends WeatherActivityFoundation {
             transitionStarted = 0L;
             clearOutgoingSnapshot();
             releasePortableBackgroundBlurBuffer();
+            releaseBackgroundLayerBlur();
             discardRenderNode(backgroundBlurNode);
             backgroundBlurNode = null;
             backgroundBlurEffect = null;
@@ -1065,6 +1144,7 @@ abstract class WeatherVisualEffectsActivity extends WeatherActivityFoundation {
             if (w != oldw || h != oldh) {
                 ambientLayer.release();
                 releasePortableBackgroundBlurBuffer();
+                releaseBackgroundLayerBlur();
                 backgroundBlurNode = null;
                 backgroundBlurEffect = null;
                 backgroundBlurEffectRadius = -1f;
@@ -1112,12 +1192,10 @@ abstract class WeatherVisualEffectsActivity extends WeatherActivityFoundation {
                 setAnimationRunning(false);
             }
             long now = visualNow();
-            boolean recorded = ambientLayer.record(
-                    getWidth(), getHeight(), skyRenderScale, canvas.isHardwareAccelerated(),
-                    target -> drawAmbientComposite(target, now));
+            boolean recorded = recordAmbientLayer(canvas, now);
             boolean backgroundDrawn = false;
             if (backgroundBlurDepth > 0.002f
-                    && Build.VERSION.SDK_INT >= 31
+                    && Build.VERSION.SDK_INT >= 31 && BlurTier.effect()
                     && !platformBackgroundBlurDisabled
                     && canvas.isHardwareAccelerated()) {
                 try {
@@ -1134,9 +1212,12 @@ abstract class WeatherVisualEffectsActivity extends WeatherActivityFoundation {
                     backgroundBlurLastRenderScale = -1f;
                 }
             }
+            if (!backgroundDrawn && backgroundBlurDepth > 0.002f) {
+                backgroundDrawn = drawLayerBlurredBackground(canvas, now);
+            }
             if (!backgroundDrawn) {
                 if (backgroundBlurDepth > 0.002f) {
-                    drawPortableBlurredComposite(canvas, now);
+                    drawPortableBlurredComposite(canvas, now, true);
                 } else {
                     if (!recorded || !ambientLayer.drawRecorded(canvas, getWidth(), getHeight())) {
                         drawAmbientComposite(canvas, now);
@@ -1149,22 +1230,44 @@ abstract class WeatherVisualEffectsActivity extends WeatherActivityFoundation {
                 finishCompositeTransition();
             }
             if (isActivelyAnimating() && isAttachedToWindow()) {
-                if (headerGlass != null) headerGlass.requestAnimatedBackdropRefresh();
-                if (bottomGlass != null) bottomGlass.requestAnimatedBackdropRefresh();
+                requestAnimatedGlassRefresh();
                 scheduleNextAnimationFrame();
             } else {
                 cancelScheduledFrame();
             }
         }
 
+        /** Redraws between two animation frames, such as while scrolling, reuse the last recording. */
+        private boolean recordAmbientLayer(Canvas canvas, long now) {
+            boolean transitioning = outgoingSpec != null || outgoingSnapshot != null;
+            if (!ambientDirty && !transitioning && canvas.isHardwareAccelerated()
+                    && ambientRecordedNow == now && ambientRecordedSpec == currentSpec
+                    && ambientLayer.hasRecording(getWidth(), getHeight())) {
+                return true;
+            }
+            boolean recorded = ambientLayer.record(
+                    getWidth(), getHeight(), skyRenderScale, canvas.isHardwareAccelerated(),
+                    target -> drawAmbientComposite(target, now));
+            ambientDirty = transitioning || !recorded;
+            ambientRecordedNow = now;
+            ambientRecordedSpec = currentSpec;
+            return recorded;
+        }
+
         void drawBackdropForHeader(Canvas canvas, boolean unblurred) {
             if (canvas == null || getWidth() <= 0 || getHeight() <= 0) return;
             // Capture raw leaves so the dock never feeds its blurred output back into itself.
             if (!unblurred && backgroundBlurDepth > 0.002f) {
-                if (Build.VERSION.SDK_INT >= 31 && canvas.isHardwareAccelerated()
+                if (Build.VERSION.SDK_INT >= 31 && BlurTier.effect() && canvas.isHardwareAccelerated()
                         && !platformBackgroundBlurDisabled
                         && Api31BackgroundBlur.drawPublished(this, canvas)) return;
-                drawPortableBlurredComposite(canvas, visualNow());
+                if (Build.VERSION.SDK_INT >= 29 && canvas.isHardwareAccelerated()
+                        && backgroundLayerBlur != null
+                        && ((LayerBlur) backgroundLayerBlur).isRecorded(getWidth(), getHeight())) {
+                    ((LayerBlur) backgroundLayerBlur).draw(canvas);
+                    return;
+                }
+                drawPortableBlurredComposite(canvas, visualNow(), false);
                 return;
             }
             long now = visualNow();
@@ -1175,21 +1278,75 @@ abstract class WeatherVisualEffectsActivity extends WeatherActivityFoundation {
             drawComposite(canvas, now, false);
         }
 
-        private void drawPortableBlurredComposite(Canvas canvas, long now) {
-            float strength = easeBackgroundBlurDepth(backgroundBlurDepth);
+        /** Android 10 and 11, and any device whose render effects fail. */
+        private boolean drawLayerBlurredBackground(Canvas canvas, long now) {
+            if (Build.VERSION.SDK_INT < 29 || !BlurTier.layers() || layerBackgroundBlurDisabled
+                    || !canvas.isHardwareAccelerated()) return false;
+            try {
+                LayerBlur blur = (LayerBlur) backgroundLayerBlur;
+                if (blur == null) {
+                    blur = new LayerBlur("ZwerkBackgroundBlur", 1f, 0.5f);
+                    backgroundLayerBlur = blur;
+                }
+                float radius = backgroundBlurRadius(
+                        getResources().getDisplayMetrics().density, backgroundBlurDepth);
+                blur.record(getWidth(), getHeight(), BlurTier.sigmaForRadius(radius), target -> {
+                    if (!ambientLayer.drawRecorded(target, getWidth(), getHeight())) {
+                        drawAmbientComposite(target, now);
+                    }
+                    drawParticleComposite(target, now);
+                });
+                blur.draw(canvas);
+                return true;
+            } catch (Throwable unavailable) {
+                layerBackgroundBlurDisabled = true;
+                releaseBackgroundLayerBlur();
+                return false;
+            }
+        }
+
+        private void releaseBackgroundLayerBlur() {
+            if (Build.VERSION.SDK_INT >= 29 && backgroundLayerBlur != null) {
+                ((LayerBlur) backgroundLayerBlur).release();
+            }
+            backgroundLayerBlur = null;
+        }
+
+        /** The header and dock only sample the blur the sky already made for this frame. */
+        private void drawPortableBlurredComposite(Canvas canvas, long now, boolean ownFrame) {
             if (!ensurePortableBackgroundBlurBuffer()) {
                 drawComposite(canvas, now, true);
                 return;
             }
-
-            portableBlurBitmap.eraseColor(Color.TRANSPARENT);
-            int offscreenSave = portableBlurCanvas.save();
-            portableBlurCanvas.scale(
-                    portableBlurBitmap.getWidth() / (float) getWidth(),
-                    portableBlurBitmap.getHeight() / (float) getHeight());
+            // The small capture is already soft, so a light blur fades in over the sharp sky.
+            float strength = Math.min(1f, easeBackgroundBlurDepth(backgroundBlurDepth) * 4f);
             boolean drawSharpLayer = strength < 0.995f;
-            drawComposite(portableBlurCanvas, now, !drawSharpLayer);
-            portableBlurCanvas.restoreToCount(offscreenSave);
+            boolean depthChanged = Math.abs(portableBlurLastDepth - backgroundBlurDepth) > 0.02f;
+            boolean animating = isActivelyAnimating();
+            boolean frameChanged = now != portableBlurLastMs || !animating;
+            // Follows the animation setting, but a slow processor may skip updates: this blur never
+            // takes more than about a quarter of the time, so scrolling stays smooth.
+            long sinceLastMs = now - portableBlurLastMs;
+            boolean tooSoon = animating && sinceLastMs >= 0L
+                    && sinceLastMs * 1_000_000L < portableBlurCostNs * 4L;
+            if (portableBlurLastMs < 0L || (ownFrame && !tooSoon && (depthChanged || frameChanged))) {
+                long startedNs = System.nanoTime();
+                portableBlurLastMs = now;
+                portableBlurLastDepth = backgroundBlurDepth;
+                float scaleX = portableBlurBitmap.getWidth() / (float) getWidth();
+                float scaleY = portableBlurBitmap.getHeight() / (float) getHeight();
+                portableBlurBitmap.eraseColor(Color.TRANSPARENT);
+                int offscreenSave = portableBlurCanvas.save();
+                portableBlurCanvas.scale(scaleX, scaleY);
+                drawComposite(portableBlurCanvas, now, false);
+                portableBlurCanvas.restoreToCount(offscreenSave);
+                float sigma = BlurTier.sigmaForRadius(backgroundBlurRadius(
+                        getResources().getDisplayMetrics().density, backgroundBlurDepth));
+                portableBlur.apply(portableBlurBitmap, sigma * scaleX, sigma * scaleY);
+                long costNs = System.nanoTime() - startedNs;
+                portableBlurCostNs = portableBlurCostNs == 0L
+                        ? costNs : (portableBlurCostNs * 3L + costNs) / 4L;
+            }
 
             if (drawSharpLayer) drawComposite(canvas, now, true);
             destinationRect.set(0, 0, getWidth(), getHeight());
@@ -1220,6 +1377,8 @@ abstract class WeatherVisualEffectsActivity extends WeatherActivityFoundation {
         }
 
         private void releasePortableBackgroundBlurBuffer() {
+            portableBlur.release();
+            portableBlurLastMs = -1L;
             portableBlurCanvas = null;
             // An already recorded hardware frame can still hold this bitmap.
             portableBlurBitmap = null;

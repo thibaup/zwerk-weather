@@ -35,7 +35,7 @@ public final class GoogleWeatherQuotaTest {
         GoogleWeatherQuota.recordServerLimit(context, "fixture-implicit", null);
         check(GoogleWeatherQuota.shouldUseFallback(context, "fixture-implicit"), "missing retry header uses a cooldown");
 
-        ApiRequestBudgetManager.Category weather = ApiRequestBudgetManager.Category.WEATHER;
+        ApiRequestBudgetManager.Category weather = ApiRequestBudgetManager.Category.WEATHER_ESSENTIALS;
         ApiRequestBudgetManager.saveCustomLimits(context, weather, 1, 1);
         check(ApiRequestBudgetManager.tryAcquire(context, weather).allowed, "first Google request is allowed");
         check(GoogleWeatherQuota.shouldUseFallback(context, recovered), "local quota activates fallback");
@@ -93,6 +93,7 @@ public final class GoogleWeatherQuotaTest {
             return (String) values.getOrDefault(key, fallback);
         }
 
+        @Override public Editor putBoolean(String key, boolean value) { values.put(key, value); return this; }
         @Override public Editor putInt(String key, int value) {
             values.put(key, value);
             return this;

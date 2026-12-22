@@ -618,5 +618,9 @@
   "Minor": "Ligeira",
   "Loading Open-Meteo forecast…": "A carregar a previsão do Open-Meteo…",
   "Loading Google Weather data…": "A carregar os dados do Google Weather…",
-  "Google Weather data loaded": "Dados do Google Weather carregados"
+  "Google Weather data loaded": "Dados do Google Weather carregados",
+  "Reorder": "Reordenar",
+  "Move earlier": "Mover para antes",
+  "Move later": "Mover para depois",
+  "Moved": "Movido"
 }

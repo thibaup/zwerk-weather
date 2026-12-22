@@ -7,6 +7,8 @@ final class OpenMeteoConfig {
     static final String GOOGLE = "google";
     static final String OPEN_METEO = "open_meteo";
     static final String OPEN_WEATHER = "open_weather";
+    // Invalidate pre-conversion amounts in the minute cache and compact widget snapshots.
+    static final String OPEN_WEATHER_RAIN_SCOPE = OPEN_WEATHER + ":rain-v2";
     static final String PREF_PROVIDER = "weather_provider";
     static final String PREF_PRECIPITATION_PROVIDER = "precipitation_provider";
     static final String PREF_MODEL = "open_meteo_model";
@@ -92,6 +94,11 @@ final class OpenMeteoConfig {
                 .apply();
     }
 
+    static void selectKeyFreeProvider(Context context, boolean rainOnly) {
+        if (rainOnly) setPrecipitationProvider(context, OPEN_METEO);
+        else setProvider(context, OPEN_METEO);
+    }
+
     static String providerLabel(String provider) {
         if (OPEN_METEO.equals(provider)) return "Open-Meteo";
         if (OPEN_WEATHER.equals(provider)) return "OpenWeather 4.0";
@@ -129,7 +136,7 @@ final class OpenMeteoConfig {
     }
 
     static String precipitationCacheScope(Context context) {
-        if (isPrecipitationOpenWeather(context)) return OPEN_WEATHER;
+        if (isPrecipitationOpenWeather(context)) return OPEN_WEATHER_RAIN_SCOPE;
         if (!isPrecipitationOpenMeteo(context)) return GOOGLE;
         String chosen = model(context);
         // The Rain default can change independently of the general forecast.

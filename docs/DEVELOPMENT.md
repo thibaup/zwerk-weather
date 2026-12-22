@@ -44,6 +44,16 @@ The Android workflow runs the standalone forecast checks before building and lin
 .\tests\run_forecast_tests.ps1
 ```
 
+Debug builds accept two launch options for checking the blur fallbacks and weather scenes on one phone:
+
+```powershell
+adb shell am start -S -n com.zwerk.weather/.MainActivity --es blurTier layers --es demoScene rain
+```
+
+`blurTier` is `effect` (Android 12+), `layers` (Android 10 and 11) or `software` (Android 9). `demoScene` is `clear`, `partly`, `cloud`, `fog`, `rain`, `thunder` or `snow`, with `-night` for the night version. `LayerBlur` must draw each of its layers only once per result: Android walks a layer again for every place it is drawn, so nested reuse multiplies the work per frame. After changing blur or animations, compare `adb shell dumpsys gfxinfo com.zwerk.weather` before and after.
+
+Every animation takes its frame rate from **Settings → Animation performance**. Use `ViewMotion.of(view)` instead of `view.animate()`, `AnimationPace.paceAnimator` for a `ValueAnimator`, and `AnimationPace.FrameScheduler` for views that redraw themselves. Scrolling and dragging follow the finger at the display rate.
+
 To install the existing release APK with ADB:
 
 ```powershell

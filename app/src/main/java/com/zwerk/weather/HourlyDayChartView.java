@@ -166,7 +166,10 @@ final class HourlyDayChartView extends ViewGroup {
                 (int) (x * count / Math.max(1, getWidth()))));
         // The preview callback toggles on a second selection. A drag must keep
         // the current hour selected, including when returning to a previous hour.
-        if (hour != selectedHour) hourClicked.accept(hour);
+        if (hour != selectedHour) {
+            performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
+            hourClicked.accept(hour);
+        }
     }
 
     private void disallowParentIntercept(boolean disallow) {

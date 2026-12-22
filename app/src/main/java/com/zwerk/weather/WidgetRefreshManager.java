@@ -210,7 +210,7 @@ final class WidgetRefreshManager {
                 boolean google = OpenMeteoConfig.GOOGLE.equals(target.provider);
                 boolean openWeather = OpenMeteoConfig.OPEN_WEATHER.equals(target.provider);
                 boolean googleQuotaFallback = google && !GoogleWeatherQuota.hasAnyAvailableGoogleKey(
-                        context, ApiRequestBudgetManager.Category.WEATHER);
+                        context, ApiRequestBudgetManager.Category.WEATHER_ESSENTIALS);
                 boolean openWeatherQuotaFallback = openWeather && !hasAvailableOpenWeatherKey(context);
                 boolean bypassSavedFallback = saved != null && saved.current.has("_openMeteo")
                         && ((google && !googleQuotaFallback) || (openWeather && !openWeatherQuotaFallback));
@@ -254,7 +254,7 @@ final class WidgetRefreshManager {
                                         context, API_ROOT + "forecast/hours:lookup"
                                                 + query + "&hours=24&pageSize=24",
                                         DiagnosticLog.Area.WIDGET);
-                            } catch (GoogleWeatherQuota.LimitException limited) { throw limited; }
+                            } catch (GoogleWeatherQuota.LimitException | GoogleWeatherQuota.AccessException limited) { throw limited; }
                             catch (InterruptedException stopped) { throw stopped; }
                             catch (Exception unavailable) { hourly = new JSONObject(); }
                             target.requireCurrent(context);
@@ -263,10 +263,10 @@ final class WidgetRefreshManager {
                                         context, API_ROOT + "forecast/days:lookup"
                                                 + query + "&days=10&pageSize=10",
                                         DiagnosticLog.Area.WIDGET);
-                            } catch (GoogleWeatherQuota.LimitException limited) { throw limited; }
+                            } catch (GoogleWeatherQuota.LimitException | GoogleWeatherQuota.AccessException limited) { throw limited; }
                             catch (InterruptedException stopped) { throw stopped; }
                             catch (Exception unavailable) { daily = new JSONObject(); }
-                        } catch (GoogleWeatherQuota.LimitException limited) {
+                        } catch (GoogleWeatherQuota.LimitException | GoogleWeatherQuota.AccessException limited) {
                             target.requireCurrent(context);
                             OpenMeteoForecastClient.Forecast forecast = loadOpenMeteoForecast(context, target);
                             current = forecast.current; hourly = forecast.hourly; daily = forecast.daily;
@@ -288,16 +288,11 @@ final class WidgetRefreshManager {
                 current.put(SavedForecast.FETCHED_AT, fetchedAt);
                 ZoneId zone = WeatherActivityFoundation.responseZone(current, hourly, daily);
                 JSONArray days = daily.optJSONArray("forecastDays");
-                JSONObject today = null;
-                for (int i = 0; days != null && i < days.length(); i++) {
-                    JSONObject day = days.optJSONObject(i);
-                    long start = SavedForecast.epoch(day, "startTime"), end = SavedForecast.epoch(day, "endTime");
-                    if (start <= System.currentTimeMillis() && end > System.currentTimeMillis()) { today = day; break; }
-                }
+                JSONObject today = SavedForecast.dayForDate(days, zone, java.time.LocalDate.now(zone));
                 synchronized (WeatherWidgetSnapshotPublisher.class) {
                     target.requireCurrent(context);
                     boolean published = new WeatherWidgetSnapshotPublisher(context, new WidgetForecastFormatter(context))
-                            .publish(current, today, hourly, daily, zone, target.name, target.lat, target.lon,
+                            .publish(current, today, hourly, daily, zone, target.name, target.scope,
                                     target.snapshot(context));
                     if (!published) throw new IllegalStateException("Missing current temperature");
                 }
@@ -316,9 +311,9 @@ final class WidgetRefreshManager {
                 JSONObject minutes;
                 long minuteFetchedAt;
                 boolean google = OpenMeteoConfig.GOOGLE.equals(target.precipitationProvider);
-                boolean openWeather = OpenMeteoConfig.OPEN_WEATHER.equals(target.precipitationProvider);
+                boolean openWeather = OpenMeteoConfig.OPEN_WEATHER_RAIN_SCOPE.equals(target.precipitationProvider);
                 boolean useFallback = google && !GoogleWeatherQuota.hasAnyAvailableGoogleKey(
-                        context, ApiRequestBudgetManager.Category.WEATHER);
+                        context, ApiRequestBudgetManager.Category.WEATHER_PRO);
                 boolean owmFallback = openWeather && !hasAvailableOpenWeatherKey(context);
                 if (cachedMinutes != null && cachedMinutes.response != null
                         && ((!google || !cachedMinutes.response.has("_openMeteo") || useFallback)
@@ -338,7 +333,7 @@ final class WidgetRefreshManager {
                         try {
                             minutes = OpenWeatherClient.loadMinute(
                                     context, target.lat, target.lon, target.language);
-                        } catch (GoogleWeatherQuota.LimitException limited) {
+                        } catch (GoogleWeatherQuota.LimitException | GoogleWeatherQuota.AccessException limited) {
                             target.requireCurrent(context);
                             minutes = loadOpenMeteoMinute(context, target);
                         }

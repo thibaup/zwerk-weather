@@ -8,9 +8,11 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorMatrixColorFilter;
+import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
+import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.os.Build;
 import android.os.SystemClock;
@@ -101,6 +103,8 @@ final class RadarMapView extends View {
     private int flingLastY;
     private int scaleBarLeftInset;
     private int scaleBarTopInset;
+    private int topShadeHeight;
+    private final Paint topShadePaint = new Paint();
     private int scaleBarRightInset;
     private int scaleBarBottomInset;
     private boolean imperialScale;
@@ -419,6 +423,16 @@ final class RadarMapView extends View {
         return Math.pow(2d, displayZoom - tileZoom());
     }
 
+    /** Horizontal position of the visible map on the world, in screen pixels. */
+    double contentScrollX() {
+        return toWorldX(centerLon, tileZoom()) * mapScale() - getWidth() / 2d;
+    }
+
+    /** Vertical position of the visible map on the world, in screen pixels. */
+    double contentScrollY() {
+        return toWorldY(centerLat, tileZoom()) * mapScale() - getHeight() / 2d;
+    }
+
     void recenter() {
         cancelFling(false);
         cancelZoomAnimation();
@@ -549,11 +563,27 @@ final class RadarMapView extends View {
             }
         }
         if (!published) drawMapContent(canvas);
+        drawTopShade(canvas);
         if (backdropChanged) {
             lastPublishedBackdropKey = backdropKey;
             if (backdropDrawListener != null) backdropDrawListener.run();
         }
         drawScaleBar(canvas);
+    }
+
+    void setTopShadeHeight(int height) {
+        if (topShadeHeight == height) return;
+        topShadeHeight = height;
+        topShadePaint.setShader(height <= 0 ? null : new LinearGradient(0f, 0f, 0f, height,
+                new int[]{Color.argb(150, 10, 26, 46), Color.argb(112, 10, 26, 46), Color.TRANSPARENT},
+                new float[]{0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
+        invalidate();
+    }
+
+    /** Keeps the white title and status icons readable over the light map. */
+    private void drawTopShade(Canvas canvas) {
+        if (darkMap || topShadeHeight <= 0) return;
+        canvas.drawRect(0f, 0f, getWidth(), topShadeHeight, topShadePaint);
     }
 
     private void drawScaleBar(Canvas canvas) {

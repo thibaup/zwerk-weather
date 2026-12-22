@@ -32,11 +32,18 @@ final class BackgroundWeatherRequest {
             DiagnosticLog.Area area,
             java.util.List<ApiKeyPool.KeyEntry> candidates) throws Exception {
         ApiKeyPool.KeyEntry active = ApiKeyPool.activeKey(context, ApiKeyPool.Provider.GOOGLE);
+        ApiRequestBudgetManager.Category category = category(address);
+        String scope = GoogleWeatherQuota.accessScope(address);
+        boolean denied = false;
         for (ApiKeyPool.KeyEntry entry : candidates) {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-            if (GoogleWeatherQuota.isServerCoolingDown(context, entry.value)
+            if (GoogleWeatherQuota.isAccessCoolingDown(context, entry.value, scope)) {
+                denied = true;
+                continue;
+            }
+            if (GoogleWeatherQuota.isServerCoolingDown(context, entry.value, category)
                     || !ApiRequestBudgetManager.hasCapacityForKey(
-                            context, ApiRequestBudgetManager.Category.WEATHER, entry.value)) {
+                            context, category, entry.value)) {
                 continue;
             }
             try {
@@ -47,27 +54,36 @@ final class BackgroundWeatherRequest {
                 return res;
             } catch (GoogleWeatherQuota.LimitException ignoredAndRotate) {
                 // Cooldown/budget already recorded; advance to next saved key.
+            } catch (GoogleWeatherQuota.AccessException deniedAndRotate) {
+                denied = true;
             }
         }
+        if (denied) throw new GoogleWeatherQuota.AccessException();
         DiagnosticLog.event(area, DiagnosticLog.Event.REQUEST_LIMIT);
         throw new GoogleWeatherQuota.LimitException("Weather request limit reached");
     }
 
     static JSONObject request(Context context, String address, DiagnosticLog.Area area,
             String googleApiKey) throws Exception {
-        return requestSingleKey(context, address, area, googleApiKey, false);
+        return requestSingleKey(context, address, area, googleApiKey,
+                googleApiKey != null && !googleApiKey.trim().isEmpty());
     }
 
     private static JSONObject requestSingleKey(Context context, String address, DiagnosticLog.Area area,
             String googleApiKey, boolean perKeyBudget) throws Exception {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+        ApiRequestBudgetManager.Category category = category(address);
+        String scope = GoogleWeatherQuota.accessScope(address);
+        if (GoogleWeatherQuota.isAccessCoolingDown(context, googleApiKey, scope)) {
+            throw new GoogleWeatherQuota.AccessException();
+        }
         boolean limitBlocked = perKeyBudget
-                ? (GoogleWeatherQuota.isServerCoolingDown(context, googleApiKey)
+                ? (GoogleWeatherQuota.isServerCoolingDown(context, googleApiKey, category)
                         || !ApiRequestBudgetManager.tryAcquireForKey(
-                                context, ApiRequestBudgetManager.Category.WEATHER, googleApiKey).allowed)
-                : (GoogleWeatherQuota.shouldUseFallback(context, googleApiKey)
+                                context, category, googleApiKey).allowed)
+                : (GoogleWeatherQuota.isServerCoolingDown(context, googleApiKey, category)
                         || !ApiRequestBudgetManager.tryAcquire(
-                                context, ApiRequestBudgetManager.Category.WEATHER).allowed);
+                                context, category).allowed);
         if (limitBlocked) {
             DiagnosticLog.event(area, DiagnosticLog.Event.REQUEST_LIMIT);
             throw new GoogleWeatherQuota.LimitException("Weather request limit reached");
@@ -89,10 +105,14 @@ final class BackgroundWeatherRequest {
                 String body = WeatherApiActivity.readUtf8Bounded(connection.getErrorStream(), 8 * 1024);
                 String reason = WeatherApiActivity.optionalFailureReason(body, status);
                 String serviceStatus = WeatherApiActivity.parseSafeServiceError(body).status;
+                if (GoogleWeatherQuota.isAccessDenied(status)) {
+                    GoogleWeatherQuota.recordAccessDenied(context, googleApiKey, scope);
+                    throw new GoogleWeatherQuota.AccessException();
+                }
                 if (GoogleWeatherQuota.isServerQuotaError(status, reason)
                         || GoogleWeatherQuota.isServerQuotaError(status, serviceStatus)) {
                     GoogleWeatherQuota.recordServerLimit(
-                            context, googleApiKey, connection.getHeaderField("Retry-After"));
+                            context, googleApiKey, connection.getHeaderField("Retry-After"), category);
                     throw new GoogleWeatherQuota.LimitException("Google Weather quota reached");
                 }
                 throw new IllegalStateException("Weather service unavailable");
@@ -108,6 +128,15 @@ final class BackgroundWeatherRequest {
                 return new JSONObject(output.toString(StandardCharsets.UTF_8.name()));
             }
         } finally { connection.disconnect(); }
+    }
+
+    static ApiRequestBudgetManager.Category category(String address) {
+        switch (GoogleWeatherQuota.accessScope(address)) {
+            case "minutes": return ApiRequestBudgetManager.Category.WEATHER_PRO;
+            case "air_quality": return ApiRequestBudgetManager.Category.AIR_QUALITY;
+            case "pollen": return ApiRequestBudgetManager.Category.POLLEN;
+            default: return ApiRequestBudgetManager.Category.WEATHER_ESSENTIALS;
+        }
     }
 
     private static boolean isGoogleApisUrl(String address) {

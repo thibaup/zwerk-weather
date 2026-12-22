@@ -1115,28 +1115,66 @@ final class OpenMeteoForecastClient {
         }
         java.util.List<ApiKeyPool.KeyEntry> candidates =
                 ApiKeyPool.orderedCandidates(context, ApiKeyPool.Provider.OPEN_METEO);
-        if (candidates.size() <= 1) {
+        if (candidates.isEmpty()) {
             return requestJson(context, address, kind, category, primaryKey);
         }
         String encodedPrimary = URLEncoder.encode(primaryKey, StandardCharsets.UTF_8.name());
-        Exception lastFailure = null;
-        for (ApiKeyPool.KeyEntry entry : candidates) {
-            if (GoogleWeatherQuota.isServerCoolingDownAnyProvider(context, "om", entry.value)
-                    || !OpenMeteoRequestBudgetManager.hasCapacityForKey(context, entry.value)) {
-                continue;
-            }
+        return withKeyRotation(candidates, entry -> {
             String candidateAddress = address.replace(
                     "apikey=" + encodedPrimary,
                     "apikey=" + URLEncoder.encode(entry.value, StandardCharsets.UTF_8.name()));
-            try {
-                JSONObject res = requestJson(context, candidateAddress, kind, category, entry.value);
+            return requestJson(context, candidateAddress, kind, category, entry.value);
+        }, rotationPolicy(context, primaryKey));
+    }
+
+    static KeyRotationPolicy rotationPolicy(Context context, String primaryKey) {
+        return new KeyRotationPolicy() {
+            @Override public boolean canTry(ApiKeyPool.KeyEntry entry) {
+                return !GoogleWeatherQuota.isServerCoolingDownAnyProvider(context, "om", entry.value)
+                        && OpenMeteoRequestBudgetManager.hasCapacityForKey(context, entry.value);
+            }
+
+            @Override public void onQuota(ApiKeyPool.KeyEntry entry, String retryAfter) {
+                GoogleWeatherQuota.recordServerLimitForProvider(
+                        context, "om", entry.value, retryAfter);
+            }
+
+            @Override public void onSuccess(ApiKeyPool.KeyEntry entry) {
                 if (!entry.value.equals(primaryKey)) {
                     ApiKeyPool.setActiveKey(context, ApiKeyPool.Provider.OPEN_METEO, entry.id);
                 }
-                return res;
+            }
+        };
+    }
+
+    interface KeyedRequest<T> {
+        T request(ApiKeyPool.KeyEntry entry) throws Exception;
+    }
+
+    interface KeyRotationPolicy {
+        boolean canTry(ApiKeyPool.KeyEntry entry);
+        void onQuota(ApiKeyPool.KeyEntry entry, String retryAfter);
+        void onSuccess(ApiKeyPool.KeyEntry entry);
+    }
+
+    /** Shared paid-key rotation for forecast and environment requests. */
+    static <T> T withKeyRotation(java.util.List<ApiKeyPool.KeyEntry> candidates,
+            KeyedRequest<T> request, KeyRotationPolicy policy) throws Exception {
+        if (candidates == null || candidates.isEmpty()) {
+            throw new IOException("Open-Meteo request limit reached");
+        }
+        IOException lastFailure = null;
+        for (ApiKeyPool.KeyEntry entry : candidates) {
+            if (!policy.canTry(entry)) continue;
+            try {
+                T result = request.request(entry);
+                policy.onSuccess(entry);
+                return result;
+            } catch (LocalBudgetException denied) {
+                // A concurrent request can take the last slot after canTry().
+                lastFailure = denied;
             } catch (QuotaHttpException limited) {
-                GoogleWeatherQuota.recordServerLimitForProvider(
-                        context, "om", entry.value, limited.retryAfter);
+                policy.onQuota(entry, limited.retryAfter);
                 lastFailure = limited.cause;
             }
         }
@@ -1144,7 +1182,11 @@ final class OpenMeteoForecastClient {
         throw new IOException("Open-Meteo request limit reached");
     }
 
-    private static final class QuotaHttpException extends Exception {
+    static final class LocalBudgetException extends IOException {
+        LocalBudgetException(String message) { super(message); }
+    }
+
+    static final class QuotaHttpException extends Exception {
         final String retryAfter;
         final IOException cause;
 
@@ -1161,7 +1203,7 @@ final class OpenMeteoForecastClient {
                 OpenMeteoRequestBudgetManager.tryAcquireForKey(context, category, apiKey);
         if (!budget.allowed) {
             DiagnosticLog.event(DiagnosticLog.Area.OPEN_METEO, DiagnosticLog.Event.REQUEST_LIMIT);
-            throw new IOException(budget.message);
+            throw new LocalBudgetException(budget.message);
         }
         long diagnosticStart = android.os.SystemClock.elapsedRealtime();
         HttpURLConnection connection = null;

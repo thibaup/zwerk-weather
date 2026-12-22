@@ -11,4 +11,10 @@
         <item name="android:colorAccent">#FFFFFFFF</item>
         <item name="android:windowDisablePreview">false</item>
     </style>
+
+    <!-- Every glass dialog opens and closes the same way. Sheets animate themselves instead. -->
+    <style name="GlassDialogAnimation" parent="android:Animation">
+        <item name="android:windowEnterAnimation">@anim/glass_dialog_enter</item>
+        <item name="android:windowExitAnimation">@anim/glass_dialog_exit</item>
+    </style>
 </resources>

@@ -618,5 +618,9 @@
   "Minor": "Lindrig",
   "Loading Open-Meteo forecast…": "Läser in prognosen från Open-Meteo…",
   "Loading Google Weather data…": "Läser in data från Google Weather…",
-  "Google Weather data loaded": "Data från Google Weather har lästs in"
+  "Google Weather data loaded": "Data från Google Weather har lästs in",
+  "Reorder": "Ändra ordning",
+  "Move earlier": "Flytta framåt",
+  "Move later": "Flytta bakåt",
+  "Moved": "Flyttad"
 }

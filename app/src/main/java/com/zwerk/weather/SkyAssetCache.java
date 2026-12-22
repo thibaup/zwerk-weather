@@ -10,6 +10,8 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 
 import java.util.HashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 
 /**
  * Thread-safe process cache for sky backdrops (RGB_565, optional sampleSize) and shared
@@ -18,6 +20,7 @@ import java.util.HashMap;
 final class SkyAssetCache {
     private static final Object LOCK = new Object();
     private static final HashMap<String, Bitmap> CACHE = new HashMap<>();
+    private static final HashMap<String, FutureTask<Bitmap>> DECODING = new HashMap<>();
 
     private SkyAssetCache() { }
 
@@ -25,23 +28,80 @@ final class SkyAssetCache {
         return get(context, base, 1);
     }
 
+    /** Starts decoding away from the UI thread, so the first frame that needs the sky finds it ready. */
+    static void preload(Context context, String base, int sampleSize) {
+        if (context == null) return;
+        String keyBase = normalizeBase(base);
+        int safeSample = Math.max(1, sampleSize);
+        String cacheKey = keyBase + "@" + safeSample;
+        FutureTask<Bitmap> task;
+        synchronized (LOCK) {
+            Bitmap cached = CACHE.get(cacheKey);
+            if (cached != null && !cached.isRecycled() || DECODING.containsKey(cacheKey)) return;
+            task = decodeTask(context, keyBase, safeSample, cacheKey);
+        }
+        new Thread(task, "sky-decode").start();
+    }
+
+    /** Returns the sky, waiting for a decode that is already running instead of starting a second one. */
     static Bitmap get(Context context, String base, int sampleSize) {
         if (context == null) return null;
         String keyBase = normalizeBase(base);
         int safeSample = Math.max(1, sampleSize);
         String cacheKey = keyBase + "@" + safeSample;
+        FutureTask<Bitmap> task;
+        boolean mine = false;
         synchronized (LOCK) {
             Bitmap cached = CACHE.get(cacheKey);
             if (cached != null && !cached.isRecycled()) return cached;
+            task = DECODING.get(cacheKey);
+            if (task == null) {
+                task = decodeTask(context, keyBase, safeSample, cacheKey);
+                mine = true;
+            }
         }
+        if (mine) task.run();
+        boolean interrupted = false;
+        try {
+            while (true) {
+                try {
+                    return task.get();
+                } catch (InterruptedException retry) {
+                    interrupted = true;
+                } catch (ExecutionException failed) {
+                    return null;
+                }
+            }
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
+        }
+    }
 
+    /** Registers a decode. Call with {@link #LOCK} held. */
+    private static FutureTask<Bitmap> decodeTask(
+            Context context, String keyBase, int sampleSize, String cacheKey) {
+        Context app = context.getApplicationContext();
+        FutureTask<Bitmap> task = new FutureTask<>(() -> {
+            try {
+                return decode(app, keyBase, sampleSize, cacheKey);
+            } finally {
+                synchronized (LOCK) {
+                    DECODING.remove(cacheKey);
+                }
+            }
+        });
+        DECODING.put(cacheKey, task);
+        return task;
+    }
+
+    private static Bitmap decode(Context context, String keyBase, int safeSample, String cacheKey) {
         BitmapFactory.Options options = new BitmapFactory.Options();
         options.inPreferredConfig = Bitmap.Config.RGB_565;
         options.inSampleSize = safeSample;
         Bitmap decoded = null;
         try {
             decoded = BitmapFactory.decodeResource(
-                    context.getApplicationContext().getResources(),
+                    context.getResources(),
                     drawableForBase(keyBase),
                     options);
         } catch (OutOfMemoryError ignored) {
@@ -49,7 +109,7 @@ final class SkyAssetCache {
             try {
                 options.inSampleSize = Math.max(2, safeSample * 2);
                 decoded = BitmapFactory.decodeResource(
-                        context.getApplicationContext().getResources(),
+                        context.getResources(),
                         drawableForBase(keyBase),
                         options);
             } catch (OutOfMemoryError ignoredAgain) {
